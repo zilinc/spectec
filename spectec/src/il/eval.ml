@@ -1218,9 +1218,12 @@ and equiv_exp static env e1 e2 =
   Eq.eq_exp e1' e2' || Eq.eq_exp (recall_exp env e1') (recall_exp env e2')
 
 and recall_exp env e =
+  let rec go env e =
   match Env.recall_eq_simp env e with
   | None -> e
-  | Some e' -> recall_exp env e'
+  | Some e' -> go env e'
+  in
+  Walk.transform_exp { Walk.base_transformer with transform_exp = go env } e
 
 and equiv_sym _env g1 g2 =
   Debug.(log "il.equiv_sym"
