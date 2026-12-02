@@ -397,48 +397,63 @@ type direction = [ `Lhs | `Rhs ]
 let bind_var_exp envr occ oname exp ot dir : Il.Env.t ref * quant list * exp * prem list =
   let ( let* ) = Result.bind in
   match exp.it with
-  | VarE v -> (
+  | VarE v ->
     if is_affine occ v.it || dir == `Rhs then
       (envr, [ExpP (v, exp.note) $ v.at], exp, [])
     else
       (* Deal with non-linear occurrences of variables in patterns *)
       let v' = fresh_id oname exp.at in
       let t = match ot with Some t' -> t' | None -> exp.note in
-      envr := bind_var !envr v' t;
       let ve' = VarE v' $$ v'.at % t in
       let prem_v = IfPr (eqE ~at:exp.at ve' exp) $ exp.at in
+      envr := bind_var !envr v' t;
       (envr, [ExpP (v', t) $ v'.at], ve', [prem_v])
-  )
   | _ ->
     let v = fresh_id oname exp.at in
     let t = match ot with Some t' -> t' | None -> exp.note in
-    envr := bind_var !envr v t;
     let ve = VarE v $$ v.at % t in
+    envr := bind_var !envr v t;
     let prem_v = match dir with
     | `Lhs -> IfPr (eqE ~at:exp.at ve exp) $ exp.at
     | `Rhs -> LetPr ([ExpP (v, t) $ v.at], ve, exp) $ exp.at
     in
     (envr, [ExpP (v, t) $ v.at], ve, [prem_v])
 
+
 (* Instead of binding an expression to a new variable, it binds an expression
    to a *pattern*.
  *)
 let bind_pat_exp envr occ oname exp ot : Il.Env.t ref * quant list * exp * prem list =
   let ( let* ) = Result.bind in
-  match exp.it with
+  let env0 = !envr in
+  let (envr, qs, ve, prems_eq) = match exp.it with
   | SubE (exp', t1, t2) ->
-    let (envr, qs, ve, prems_eq) = bind_var_exp envr occ oname exp' None `Lhs in
+    let (envr, qs, ve, prems_eq) = bind_var_exp envr occ oname exp' ot `Lhs in
     let ve' = SubE (ve, t1, t2) $> exp in
     (envr, qs, ve', prems_eq)
   | CvtE (exp', t1, t2) ->
-    let (envr, qs, ve, prems_eq) = bind_var_exp envr occ oname exp' None `Lhs in
+    let (envr, qs, ve, prems_eq) = bind_var_exp envr occ oname exp' ot `Lhs in
     let ve' = CvtE (ve, t1, t2) $> exp in
     (envr, qs, ve', prems_eq)
   | CaseE (mixop, exp', ch) ->
-    let (envr, qs, ve, prems_eq) = bind_var_exp envr occ oname exp' None `Lhs in
+    let (envr, qs, ve, prems_eq) = bind_var_exp envr occ oname exp' ot `Lhs in
     let ve' = CaseE (mixop, ve, ch) $> exp in
     (envr, qs, ve', prems_eq)
   | _ -> bind_var_exp envr occ oname exp ot `Lhs
+  in
+  (* Re-annotate the newly generated expression and rebind the newly bound variables. *)
+  match ot with
+  | Some t -> let ve' = ve.it $$ exp.at % t in
+              let out_env = Il.Valid.annotate_lhs_exp env0 ve' (Some t) in
+              let qs' = List.map (fun q -> match q.it with
+                | ExpP (v, _) when Il.Env.mem_var out_env v ->
+                  let vt = Il.Env.find_var out_env v in
+                  envr := bind_var !envr v vt;
+                  ExpP (v, vt) $ q.at
+                | _ -> q
+              ) qs in
+              (envr, qs', ve', prems_eq)
+  | None   -> (envr, qs, ve, prems_eq)
 
 let elim_lhs_known_vars envr at exp : ((string -> string) * exp * prem list) E.m =
   let open AnimState in
@@ -1444,19 +1459,23 @@ let lift_otherwise_prem prems =
 
 
 (* [fid]: the full name of the function. *)
-let animate_clause0 envr fid (fc: func_clause) : (func_clause, region * string) Stdlib.result =
+let animate_clause0 envr fid ps (fc: func_clause) : (func_clause, region * string) Stdlib.result =
   let lenvr = ref !envr in
   let oid, cl = fc in
   let DefD (quants, args, exp, prems) = cl.it in
   let lenvr = env_of_quants quants lenvr in
   let n_args = List.length args in
   let occ = List.fold_left (occ_arg (Fun.const true) `Once) empty_occ args in
-  let (_, ins, args', prems_args) = List.fold_left (fun (i, vs, args, prems) arg -> match arg.it with
-    | ExpA exp' ->
-      let (lenvr, vqs, ve, prems_v) = bind_pat_exp lenvr occ (Some ("a" ^ string_of_int i)) exp' None in
-      (i + 1, Set.union vs (varset_of_quants vqs), args @ [ExpA ve $> arg], prems @ prems_v)
-    | _ -> (i + 1, vs, args @ [arg], prems)
-  ) (0, Set.empty, [], []) args
+  let (_, ins, args', prems_args, _) = List.fold_left (fun (i, vs, args, prems, subst) (param, arg) ->
+    match param.it, arg.it with
+    | ExpP (v, t), ExpA exp' ->
+      let t' = Il.Subst.subst_typ subst t in
+      let (lenvr, vqs, ve, prems_v) = bind_pat_exp lenvr occ (Some ("a" ^ string_of_int i)) exp' (Some t') in
+      (i + 1, Set.union vs (varset_of_quants vqs), args @ [ExpA ve $> arg], prems @ prems_v, Il.Subst.add_varid subst v ve)
+    | TypP x, TypA t -> (i + 1, vs, args @ [arg], prems, Il.Subst.add_typid subst x t)
+    | DefP (x, _, _), DefA d -> (i + 1, vs, args @ [arg], prems, Il.Subst.add_defid subst x d)
+    | _ -> (i + 1, vs, args @ [arg], prems, subst)
+  ) (0, Set.empty, [], [], Il.Subst.empty) (List.combine ps args)
   in
   let ous = (free_exp exp).varid in
   let prems' = animate_prems lenvr cl.at ins ous (prems_args @ prems) in
@@ -1494,7 +1513,7 @@ let transform_step_vals envr in_stack out_stack prems : quant list * exp * exp *
   let out_stack' = CatE (rest_star_e, out_stack) $> out_stack in
   [ExpP (rest_star, t_star "val") $ rest_star_e.at], in_stack', out_stack', prems
 
-let transform_step_clause envr fid (fc: func_clause) : (func_clause, region * string) Stdlib.result =
+let transform_step_clause envr fid ps (fc: func_clause) : (func_clause, region * string) Stdlib.result =
   let oid, cl = fc in
   let DefD (quants, [ {it = ExpA lhs; _} ], rhs, prems) = cl.it in
   let CaseE (in_mixop, in_tup, in_ch) = lhs.it in
@@ -1506,15 +1525,15 @@ let transform_step_clause envr fid (fc: func_clause) : (func_clause, region * st
   let lhs' = CaseE (in_mixop, in_tup', in_ch) $> lhs in
   let out_tup' = TupE [out_z; out_stack'] $> out_tup in
   let rhs' = CaseE (out_mixop, out_tup', out_ch) $> rhs in
-  animate_clause0 envr fid (oid, DefD (quants @ quants', [ ExpA lhs' $ lhs'.at ], rhs', prems') $> cl)
+  animate_clause0 envr fid ps (oid, DefD (quants @ quants', [ ExpA lhs' $ lhs'.at ], rhs', prems') $> cl)
 
-let transform_step_pure_clause envr fid (fc: func_clause) : (func_clause, region * string) Stdlib.result =
+let transform_step_pure_clause envr fid ps (fc: func_clause) : (func_clause, region * string) Stdlib.result =
   let oid, cl = fc in
   let DefD (quants, [ {it = ExpA in_stack; _} ], out_stack, prems) = cl.it in
   let quants', in_stack', out_stack', prems' = transform_step_vals envr in_stack out_stack prems in
-  animate_clause0 envr fid (oid, DefD (quants @ quants', [ ExpA in_stack' $ in_stack.at ], out_stack', prems') $> cl)
+  animate_clause0 envr fid ps (oid, DefD (quants @ quants', [ ExpA in_stack' $ in_stack.at ], out_stack', prems') $> cl)
 
-let transform_step_read_clause envr fid (fc: func_clause) : (func_clause, region * string) Stdlib.result =
+let transform_step_read_clause envr fid ps (fc: func_clause) : (func_clause, region * string) Stdlib.result =
   let oid, cl = fc in
   let DefD (quants, [ {it = ExpA lhs; _} ], out_stack, prems) = cl.it in
   let CaseE (in_mixop, in_tup, in_ch) = lhs.it in
@@ -1522,10 +1541,10 @@ let transform_step_read_clause envr fid (fc: func_clause) : (func_clause, region
   let quants', in_stack', out_stack', prems' = transform_step_vals envr in_stack out_stack prems in
   let in_tup' = TupE [in_z; in_stack'] $> in_tup in
   let lhs' = CaseE (in_mixop, in_tup', in_ch) $> lhs in
-  animate_clause0 envr fid (oid, DefD (quants @ quants', [ ExpA lhs' $ lhs'.at ], out_stack', prems') $> cl)
+  animate_clause0 envr fid ps (oid, DefD (quants @ quants', [ ExpA lhs' $ lhs'.at ], out_stack', prems') $> cl)
 
 
-let animate_clause envr id osubid (fc: func_clause) : (func_clause option, region * string) Stdlib.result =
+let animate_clause envr id osubid ps (fc: func_clause) : (func_clause option, region * string) Stdlib.result =
   let orule_id, cl = fc in
   let fid = string_of_funcname id osubid $> id in
   let DefD (_, _, _, _) = cl.it in
@@ -1536,13 +1555,13 @@ let animate_clause envr id osubid (fc: func_clause) : (func_clause option, regio
   let add_ctxt = find_rule_hint !envr id.it rule_id "context_rule" |> Option.is_none in
   let ocl' =
     if is_step_rule id.it && add_ctxt then
-      transform_step_clause envr fid fc
+      transform_step_clause envr fid ps fc
     else if is_step_pure_rule id.it && add_ctxt then
-      transform_step_pure_clause envr fid fc
+      transform_step_pure_clause envr fid ps fc
     else if is_step_read_rule id.it && add_ctxt then
-      transform_step_read_clause envr fid fc
+      transform_step_read_clause envr fid ps fc
     else
-      animate_clause0 envr fid fc
+      animate_clause0 envr fid ps fc
   in
   match ocl' with
   | Ok cl' -> Ok (Some cl')
@@ -1555,7 +1574,7 @@ let animate_clause envr id osubid (fc: func_clause) : (func_clause option, regio
 let animate_func_def envr (fdef: func_def) : func_def =
   let (id, osubid, ps, typ, clauses, opartial) = fdef.it in
   let clauses' = List.fold_left (fun cls cl ->
-    match animate_clause envr id osubid cl with
+    match animate_clause envr id osubid ps cl with
     | Result.Ok (Some cl) -> cls @ [cl]
     | Result.Ok None -> cls
     | Result.Error (at, e) -> error at e
