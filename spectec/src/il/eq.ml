@@ -230,6 +230,8 @@ and compare_typ t1 t2 =
 and compare_exp e1 e2 =
   match e1.it, e2.it with
   | VarE x1, VarE x2 -> compare_id x1 x2
+  | VarE _, _ -> +1
+  | _, VarE _ -> -1
   | UnE (op1, ot1, e11), UnE (op2, ot2, e21) ->
     compare op1 op2 >> compare ot1 ot2 >> compare_exp e11 e21
   | BinE (op1, ot1, e11, e12), BinE (op2, ot2, e21, e22) ->
