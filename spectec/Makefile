@@ -4,7 +4,6 @@ NAME = spectec
 EXT = $(NAME)
 LOG = _log
 PRINT_DL ?= 0
-UNDEP ?= 0
 
 # Main targets
 
@@ -73,6 +72,11 @@ TEST_PATHS := test-interpreter/spec-test-3/ \
               test-interpreter/spec-test-3/multi-memory \
               test-interpreter/spec-test-3/relaxed-simd \
               test-interpreter/spec-test-3/simd
+else ifeq ($(TEST),SLOW)
+TEST_PATHS := test-interpreter/spec-test-3/slow \
+							test-interpreter/spec-test-3/bulk-memory/slow \
+							test-interpreter/spec-test-3/memory64/slow \
+							test-interpreter/spec-test-3/multi-memory/slow
 else
 TEST_PATHS := $(TEST)
 endif
@@ -90,10 +94,10 @@ anim-test: SPECTEC_FLAGS ?= --animate --inline --new-interpreter-v
 anim-test: exe
 	./spectec $(SPECTEC_EXTRA_FLAGS) $(SPEC) $(SPECTEC_FLAGS) $(TEST_PATHS)
 
-anim-test-all: exe
+anim-test-non-slow: exe
 	$(MAKE) anim-test 'TEST=NON_SLOW'
 
-anim-test-bench: anim-test-all
+anim-test-bench: anim-test-non-slow
 
 
 # Wasm interpreter in OCaml
@@ -104,17 +108,9 @@ anim-test-bench: anim-test-all
 SPEC ?= ../specification/wasm-3.0/* src/backend-animation/meta.spectec
 
 ifeq ($(PRINT_DL),1)
-  ifeq ($(UNDEP),1)
-    SPECTEC_FLAGS = --animate --allow-partial-animation --inline --print-dl --typefamily-removal --remove-indexed-types --sideconditions --generate-ocaml "dl_codegen"
-  else
     SPECTEC_FLAGS = --animate --allow-partial-animation --inline --print-dl --typefamily-removal --sideconditions --generate-ocaml "dl_codegen"
-  endif
 else
-  ifeq ($(UNDEP),1)
-    SPECTEC_FLAGS = --animate --allow-partial-animation --inline --typefamily-removal --remove-indexed-types --sideconditions --generate-ocaml "dl_codegen"
-  else
     SPECTEC_FLAGS = --animate --allow-partial-animation --inline --typefamily-removal --sideconditions --generate-ocaml "dl_codegen"
-  endif
 endif
 
 
@@ -139,11 +135,18 @@ ocaml-test: ocaml-build
 	@echo "#### Running OCaml interpreter test."
 	$(MAKE) ocaml-run
 
-ocaml-test-all: ocaml-build
+ocaml-test-non-slow: ocaml-build
 	@echo "#### Running OCaml interpreter test."
 	$(MAKE) ocaml-run 'TEST=NON_SLOW'
 
-ocaml-test-bench: ocaml-test-all
+ocaml-test-slow: ocaml-build
+	@echo "#### Running OCaml interpreter test."
+	$(MAKE) ocaml-run 'TEST=SLOW'
+
+ocaml-test-bench: ocaml-test-non-slow
+
+ocaml-test-all: ocaml-test-non-slow ocaml-test-slow
+
 
 # Latex
 

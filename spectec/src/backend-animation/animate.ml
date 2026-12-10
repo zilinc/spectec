@@ -279,7 +279,7 @@ let is_known knowns exp =
       (match exp.it with
       | VarE _ | BoolE _ | NumE _ | TextE _ | OptE None -> false
       | CvtE (e1, _, _) | UnE (_, _, e1) | LiftE e1 | LenE e1 | TheE e1 | SubE (e1, _, _)
-      | ProjE (e1, _) | DotE (e1, _) | CaseE (_, e1) | UncaseE (e1, _) | OptE (Some e1) ->
+      | ProjE (e1, _) | DotE (e1, _) | CaseE (_, e1, _) | UncaseE (e1, _) | OptE (Some e1) ->
         go e1
       | BinE (_, _, e1, e2) | CmpE (_, _, e1, e2) | IdxE (e1, e2) | CompE (e1, e2) | MemE (e1, e2) | CatE (e1, e2) ->
         go e1 || go e2
@@ -287,7 +287,7 @@ let is_known knowns exp =
       | TupE es | ListE es -> List.exists go es
       | UpdE (e1, p, e2) | ExtE (e1, p, e2) ->
         go e1 || go e2 || go_path p
-      | StrE efs -> List.map snd efs |> List.exists go
+      | StrE (efs, _) -> List.map snd efs |> List.exists go
       | CallE (_, args) -> List.exists go_arg args
       | IterE (e1, iterexp) -> go e1 || unknown_iter_iter iterexp
       )
@@ -399,78 +399,63 @@ let bind_var_exp envr occ oname exp ot dir : Il.Env.t ref * quant list * exp * p
   match exp.it with
   | _ when !disable_anf && dir == `Rhs ->
     (envr, [], exp, [])
-  | VarE v -> (
+  | VarE v ->
     if is_affine occ v.it || dir == `Rhs then
       (envr, [ExpP (v, exp.note) $ v.at], exp, [])
     else
       (* Deal with non-linear occurrences of variables in patterns *)
       let v' = fresh_id oname exp.at in
       let t = match ot with Some t' -> t' | None -> exp.note in
-      envr := bind_var !envr v' t;
       let ve' = VarE v' $$ v'.at % t in
       let prem_v = IfPr (eqE ~at:exp.at ve' exp) $ exp.at in
+      envr := bind_var !envr v' t;
       (envr, [ExpP (v', t) $ v'.at], ve', [prem_v])
-  )
   | _ ->
     let v = fresh_id oname exp.at in
     let t = match ot with Some t' -> t' | None -> exp.note in
-    envr := bind_var !envr v t;
     let ve = VarE v $$ v.at % t in
+    envr := bind_var !envr v t;
     let prem_v = match dir with
     | `Lhs -> IfPr (eqE ~at:exp.at ve exp) $ exp.at
     | `Rhs -> LetPr ([ExpP (v, t) $ v.at], ve, exp) $ exp.at
     in
     (envr, [ExpP (v, t) $ v.at], ve, [prem_v])
 
+
 (* Instead of binding an expression to a new variable, it binds an expression
    to a *pattern*.
  *)
-let rec bind_pat_exp envr occ oname exp ot : Il.Env.t ref * quant list * exp * prem list =
+let bind_pat_exp envr occ oname exp ot : Il.Env.t ref * quant list * exp * prem list =
   let ( let* ) = Result.bind in
-  match exp.it with
+  let env0 = !envr in
+  let (envr, qs, ve, prems_eq) = match exp.it with
   | SubE (exp', t1, t2) ->
-    let (envr, vs, ve, prems_eq) = bind_var_exp envr occ oname exp' None `Lhs in
+    let (envr, qs, ve, prems_eq) = bind_var_exp envr occ oname exp' ot `Lhs in
     let ve' = SubE (ve, t1, t2) $> exp in
-    (envr, vs, ve', prems_eq)
+    (envr, qs, ve', prems_eq)
   | CvtE (exp', t1, t2) ->
-    let (envr, vs, ve, prems_eq) = bind_var_exp envr occ oname exp' None `Lhs in
+    let (envr, qs, ve, prems_eq) = bind_var_exp envr occ oname exp' ot `Lhs in
     let ve' = CvtE (ve, t1, t2) $> exp in
-    (envr, vs, ve', prems_eq)
-  | CaseE (mixop, tup) ->
-    (match tup.it with
-    | TupE es ->
-      let tcases = as_variant_typ !envr exp.note in
-      let _, (t, _qs, _), _ = List.find (fun (m, _, _) -> Il.Eq.eq_mixop m mixop) tcases in
-      let TupT ts = t.it in
-      let (envr, vs, ves, prems_e, _) = List.fold_left (fun acc e ->
-        let (envr, vss, ves, premss_e, ctx) = acc in
-        let (envr, vs, ve, prems_eq) = bind_pat_exp envr occ oname e None in
-        let ctx' = ctx in
-        (envr, vss @ vs, ves @ [ve], premss_e @ prems_eq, ctx')
-      ) (envr, [], [], [], Map.empty) es in
-      let ts' = List.map (fun ve -> "_" $ ve.at, ve.note) ves in (* TODO(zilinc) *)
-      let t_tup' = TupT ts' $ tup.at in
-      let tup' = TupE ves $$ tup.at % t_tup' in
-      let ve' = CaseE (mixop, tup') $> exp in
-      (envr, vs, ve', prems_e)
-    | _ -> error exp.at ("CaseE payload is not a tuple: " ^ string_of_exp tup)
-    )
-    (*
-    TODO (Keith): Work on tuple case of expanding computable fragments
-    1. Currently has no effect on output? TupE case doesn't appear to be triggered/encountered. 
-    *)
-  | TupE es ->
-    print_endline "TupeE case triggered";
-    let (envr, vs, ves, prems_e) = List.fold_left (fun acc e ->
-      let (envr, vss, ves, premss_e) = acc in
-      let (envr, vs, ve, prems_eq) = bind_pat_exp envr occ oname e None in
-      (envr, vss @ vs, ves @ [ve], premss_e @ prems_eq)
-    ) (envr, [], [], []) es in
-    let ts' = List.map (fun ve -> "_" $ ve.at, ve.note) ves in
-    let t_tup' = TupT ts' $ exp.at in
-    let ve' = TupE ves $$ exp.at % t_tup' in
-    (envr, vs, ve', prems_e)
+    (envr, qs, ve', prems_eq)
+  | CaseE (mixop, exp', ch) ->
+    let (envr, qs, ve, prems_eq) = bind_var_exp envr occ oname exp' ot `Lhs in
+    let ve' = CaseE (mixop, ve, ch) $> exp in
+    (envr, qs, ve', prems_eq)
   | _ -> bind_var_exp envr occ oname exp ot `Lhs
+  in
+  (* Re-annotate the newly generated expression and rebind the newly bound variables. *)
+  match ot with
+  | Some t -> let ve' = ve.it $$ exp.at % t in
+              let out_env = Il.Valid.annotate_lhs_exp env0 ve' (Some t) in
+              let qs' = List.map (fun q -> match q.it with
+                | ExpP (v, _) when Il.Env.mem_var out_env v ->
+                  let vt = Il.Env.find_var out_env v in
+                  envr := bind_var !envr v vt;
+                  ExpP (v, vt) $ q.at
+                | _ -> q
+              ) qs in
+              (envr, qs', ve', prems_eq)
+  | None   -> (envr, qs, ve, prems_eq)
 
 let elim_lhs_known_vars envr at exp : ((string -> string) * exp * prem list) E.m =
   let open AnimState in
@@ -790,7 +775,7 @@ and animate_exp_eq' envr at lhs rhs : prem list E.m =
       | _ -> error q.at ("Invalid quantifier")
       ) vqs in
       let v_quests, xes' = Lib.List.unzip blob in
-      let prem_opt = LetPr (v_quests, IterE (ve, (iter, xes')) $$ lhs.at % lhs'.note, rhs) $ at in
+      let prem_opt = LetPr (v_quests, IterE (ve, (iter, xes')) $$ lhs.at % lhs.note, rhs) $ at in
       let* () = update (add_knowns (varset_of_quants v_quests)) in
       (* [xes'] contains only the bindings in the new inner LHS, i.e. [ve], but when the new LHS is
          different from the old LHS, the bindings of the old LHS, which are stored in [xes], need to be included.
@@ -861,7 +846,7 @@ and animate_exp_eq' envr at lhs rhs : prem list E.m =
       E.return (prems_len_v @ prems_len @ prems')
     end
   (* AST nodes that can be inverted. *)
-  | StrE expfields ->
+  | StrE (expfields, _) ->
     let prems = List.map (fun (atom, exp) ->
       let lhs' = exp in
       let rhs' = DotE (rhs, atom) $$ rhs.at % exp.note in
@@ -911,8 +896,8 @@ and animate_exp_eq' envr at lhs rhs : prem list E.m =
     let* prems', s_new' = run_inner s_new (animate_prems' envr at) in
     let* () = update (put_knowns (get_knowns s_new')) in
     E.return ([prem_len] @ prems')
-  | CaseE (mixop, lhs') ->
-    begin match as_variant_typ !envr rhs.note with
+  | CaseE (mixop, lhs', ch) ->
+    (match as_variant_typ !envr rhs.note with
     | [] -> assert false
     | [(mixop', (_t, _, _), _)] when Il.Eq.eq_mixop mixop mixop' ->
       info "case" at (lazy ("The payload of unary constructor " ^ string_of_mixop mixop ^ " is " ^ string_of_exp lhs' ^
@@ -922,36 +907,13 @@ and animate_exp_eq' envr at lhs rhs : prem list E.m =
                             "The unary variant is " ^ string_of_typ _t));
       animate_exp_eq envr at lhs' (UncaseE (rhs, mixop) $$ rhs.at % lhs'.note)
     | tcases ->
-      begin match lhs'.it with
-      | TupE es ->
-        let (_, (t', _qs, _), _) = List.find (fun (mixop', _, _) -> Il.Eq.eq_mixop mixop mixop') tcases in
-        let ets = as_tup_typ !envr t' in
-        let (envr, vqs, ves, prem_vs) = List.fold_left (fun acc (e, (_, t)) ->
-          let (envr, vqs, ves, prem_vs) = acc in
-          (* NOTE: If we use `t` to type the new variable below, then it's possible that some of them
-             do not reduce, and will cause later pattern matching on the types to fail.
-          *)
-          let (envr', vqs', ve, prems_v) = bind_var_exp envr empty_occ None e None `Lhs in
-          (envr', vqs @ vqs', ves@[ve], prem_vs @ prems_v)
-        ) (envr, [], [], []) (List.combine es ets) in
-        let tup = TupE ves $$ lhs.at % lhs.note in
-        let* (subst_vs, tup', prems_ves) = elim_lhs_known_vars envr tup.at tup in
-        let vqs' = List.map (fun q -> match q.it with
-        | ExpP (v, t) -> ExpP (subst_vs v.it $ v.at, t) $ q.at
-        | _ -> assert false
-        ) vqs in
-        let prem_case = LetPr (vqs', CaseE (mixop, tup') $$ lhs.at % rhs.note, rhs) $ at in
-        let* () = update (add_knowns (varset_of_quants vqs')) in
-        (* FIXME(zilinc): It may not handle patterns like C(v, v, v) correctly. *)
-        let* s' = get () in
-        let s_new = { (init ()) with prems = prem_vs @ prems_ves; knowns = get_knowns s' } in
-        let* (prems', s_new') = run_inner s_new (animate_prems' envr at) in
-        let* () = update (put_knowns (get_knowns s_new')) in
-        E.return (prem_case :: prems')
-      | _ ->
-        assert false
-      end
-    end
+      let occ = occ_exp (Fun.const true) `Once empty_occ lhs' in
+      let (envr, qs, ve, prems_eq) = bind_var_exp envr occ None lhs' None `Lhs in
+      let fv_ve = (free_exp ve).varid in
+      let prem' = LetPr (qs, CaseE (mixop, ve, ch) $> lhs, rhs) $ at in
+      let* () = update (add_knowns fv_ve >.> push_prems prems_eq) in
+      E.return [prem']
+    )
   | TupE es ->
     (* TODO (Keith): Look at optimizing TupE case here *)
     (* simp *)
@@ -961,15 +923,13 @@ and animate_exp_eq' envr at lhs rhs : prem list E.m =
       IfPr (eqE ~at e proj_rhs) $ at
     ) es
     in
-    (* Need to animate the components in a loop. This is needed
-       if we have premises like `(... x ..., x) = (e1, e2)`, where the first
+    (* Need to animate the components in a loop.
+       If we have premises like `(... x ..., x) = (e1, e2)`, where the first
        component cannot be animated when `x` is unknown. By solving the second
        first, we turn the first into a check.
     *)
-    let s_new = { (init ()) with prems; knowns = get_knowns s } in
-    let* (prems', s_new') = run_inner s_new (animate_prems' envr at) in
-    let* () = update (put_knowns (get_knowns s_new')) in
-    E.return prems'
+    let* () = update (push_prems prems) in
+    E.return []
   | CvtE (lhs', t1, t2) ->
     (* TODO(zilinc): Conversion is not checked. *)
     animate_exp_eq envr at lhs' (CvtE (rhs, t2, t1) $$ rhs.at % lhs'.note)
@@ -996,14 +956,6 @@ and animate_exp_eq' envr at lhs rhs : prem list E.m =
                             "; rhs = " ^ string_of_exp rhs ^
                             "; t_rhs = " ^ string_of_typ rhs.note));
       animate_exp_eq envr at e1 (TupE [rhs] $$ rhs.at % t1)
-    | NumT _ ->
-      (* It is possible that both e1.0 and e1 have the same type. *)
-      info "proj" at (lazy ("ProjE.0 in num type.\n" ^
-                            "  e1 = " ^ string_of_exp e1 ^
-                            "; t_e1 = " ^ string_of_typ t1 ^
-                            "; rhs = " ^ string_of_exp rhs ^
-                            "; t_rhs = " ^ string_of_typ rhs.note));
-      animate_exp_eq envr at e1 rhs
     | TupT _ -> E.throw (string_of_error at
                           ("Can't invert ProjE.0: " ^ string_of_exp e1 ^ " of type " ^ string_of_typ t1))
     end
@@ -1022,8 +974,7 @@ and animate_exp_eq' envr at lhs rhs : prem list E.m =
       (* FIXME(zilinc): Here it relies on the fact that the elaboration only generates
          UncaseE for alias types.
        *)
-      let rhs' = TupE [rhs] $$ rhs.at % t1 in
-      animate_exp_eq envr at e1 (CaseE (mixop, rhs') $$ rhs.at % e1.note)
+      animate_exp_eq envr at e1 (CaseE (mixop, rhs, Unchecked) $$ rhs.at % e1.note)
       (*
       (* TODO(zilinc): The side-condition from the type definition.
          For now, we don't check it. But the check can be added in a separate
@@ -1490,7 +1441,7 @@ and animate_prems' envr at : prem list E.m =
     subset of all the variables that are known at the end of animating
     all the premises.
 *)
-and animate_prems envr at ins ous prems : (prem list, region * string) result =
+and animate_prems envr at ins ous prems : (prem list, region * string) Stdlib.result =
   animate_prems' envr at
   |> E.run_exceptT
   |> Fun.flip S.run_state ({ (AnimState.init ()) with prems; knowns = ins })
@@ -1512,52 +1463,23 @@ let lift_otherwise_prem prems =
 
 
 (* [fid]: the full name of the function. *)
-(*
-  Notes on animation:
-  1. What makes func_cluase animated?
-    1.1 Appears to be reading premises as programs, either if checks or new vars
-    1.2 It has to be a function shape, like a DefD. All of the rule premises have been turned into if premises. Should have been done by preprocessor. 
-    1.3 
-  2. bind_var_exp and bin_pat_exp, difference is var function is more aggressive. A pattern is in a broader sense, it is not an FP pattern, a pattern is an expression, doesn't allow you to unique determine value inside pattern. 
-    2.1 E.g. list concat in pattern, you dk how to decompose the pattern, so you can't determine the value.
-    2.2 Unlike standard FP patterns, which starts with a constructor as a head, there is no head to deconstructor. E.g. a+b, it is a logical (declarative?) definition that are not computable. Another example is list concentation. E.g. as + bs = [1;2;3;4], can't figure out which belongs to which. 
-  3. Animation turns these patterns/expressions in the binding position to real patterns, real patterns are in the traditional sense of FP patterns. Once we have, we can unique determine the value of pattern variables. Because they have been turned to an algorithm. 
-  4. Animation turns the function definition/relation definition in spectec into proper functions/computable functions. If a+b=5 in spectec, we can't generate it. What it does is turn a relational definition into a function. This relational definition are mostly deterministic. 
-  5. Animation does two things: it reorders the premises, giving you a topological dependency. It also tries to identify which premise is a check and which premise is a binding. If every var in premise is already known, it is a check. In an equality, one side is unknown, one side is known, X is pattern.
-  6. To animate an if premise (See bringing SpecTec up to Speed with Animation ~page 10): 
-    6.1 If premise is -- if e and e is known, premises stays intact
-    6.2 If premise is -- if el = er, and if only one side is knonw, we move this side to the left, and turns it into a let binding. 
-  7. Proper pattern wrt unknown - an exp that contains unknowns, that exp can still fall outside the subset of the pattern language (proper patterns here, see animation paper defs Patterns e hat, note e is irrelevant here). 
-  8. The change we want TODO is instead of having that very restricted subset of patterns, we allow a much bigger of expressions to be patterns. E.g. if you have a tuple, -- if (a, b) = e, e has to be tuple to type check, to allow tuple to be valid patterns. This currently is animate to --if a = e.0 and -- if b = e.1. If you keep this thing as a pattern, you reduce the number of definitions in the pattern. This can also be nested, say if it is (a, (b1, b2)) = e, then add if b1 = b.0 and --if b2 = b.1. 
-    8.1 Core is to expand subset of possible functions then
-    8.2 Check carefully if it is still computable
-    8.3 This subset can be even more expressive than even a regular functional language, e.g. 
-      -- if a^n ++ [1 2] = e
-    This is not valid in any FP, but this is valid in spectec and it can be figured out (list concat case in animation paper). This is heursitic/non-exhaustive. 
-  9. Try to start with: non-linear pattern variables, e.g.
-    -- if (v, v) = e
-  Currently it becomes:
-    -- let v = e.0
-    -- if v = e.1
-  Which is more verbose. 
-  10. Those two bind functions drive all these, so if you want to stop, have to look there. When you want to augment the subset, I should look at changing those patterns. 
-  11. LATER TODO: Make DL to IL and prose gen/rocq gen, from subset of IL to prose gen pipeline prototype
-  TODO (Keith): 
-    1. Optimize tuple (see 8.): -- if (a, b) = e, currently is animate to --if a = e.0 and -- if b = e.1. If you keep this thing as a pattern, you reduce the number of definitions in the pattern. Can also be nested, say if it is (a, (b1, b2)) = e, then add if b1 = b.0 and --if b2 = b.1. 
-*)
-let animate_clause0 envr fid (fc: func_clause) : (func_clause, region * string) result =
+let animate_clause0 envr fid ps (fc: func_clause) : (func_clause, region * string) Stdlib.result =
   let lenvr = ref !envr in
   let oid, cl = fc in
   let DefD (quants, args, exp, prems) = cl.it in
   let lenvr = env_of_quants quants lenvr in
   let n_args = List.length args in
   let occ = List.fold_left (occ_arg (Fun.const true) `Once) empty_occ args in
-  let (_, ins, args', prems_args) = List.fold_left (fun (i, vs, args, prems) arg -> match arg.it with
-    | ExpA exp' ->
-      let (lenvr, vqs, ve, prems_v) = bind_pat_exp lenvr occ (Some ("a" ^ string_of_int i)) exp' None in
-      (i + 1, Set.union vs (varset_of_quants vqs), args @ [ExpA ve $> arg], prems @ prems_v)
-    | _ -> (i + 1, vs, args @ [arg], prems)
-  ) (0, Set.empty, [], []) args
+  let (_, ins, args', prems_args, _) = List.fold_left (fun (i, vs, args, prems, subst) (param, arg) ->
+    match param.it, arg.it with
+    | ExpP (v, t), ExpA exp' ->
+      let t' = Il.Subst.subst_typ subst t in
+      let (lenvr, vqs, ve, prems_v) = bind_pat_exp lenvr occ (Some ("a" ^ string_of_int i)) exp' (Some t') in
+      (i + 1, Set.union vs (varset_of_quants vqs), args @ [ExpA ve $> arg], prems @ prems_v, Il.Subst.add_varid subst v ve)
+    | TypP x, TypA t -> (i + 1, vs, args @ [arg], prems, Il.Subst.add_typid subst x t)
+    | DefP (x, _, _), DefA d -> (i + 1, vs, args @ [arg], prems, Il.Subst.add_defid subst x d)
+    | _ -> (i + 1, vs, args @ [arg], prems, subst)
+  ) (0, Set.empty, [], [], Il.Subst.empty) (List.combine ps args)
   in
   let ous = (free_exp exp).varid in
   let prems' = animate_prems lenvr cl.at ins ous (prems_args @ prems) in
@@ -1595,38 +1517,38 @@ let transform_step_vals envr in_stack out_stack prems : quant list * exp * exp *
   let out_stack' = CatE (rest_star_e, out_stack) $> out_stack in
   [ExpP (rest_star, t_star "val") $ rest_star_e.at], in_stack', out_stack', prems
 
-let transform_step_clause envr fid (fc: func_clause) : (func_clause, region * string) result =
+let transform_step_clause envr fid ps (fc: func_clause) : (func_clause, region * string) Stdlib.result =
   let oid, cl = fc in
   let DefD (quants, [ {it = ExpA lhs; _} ], rhs, prems) = cl.it in
-  let CaseE (in_mixop, in_tup) = lhs.it in
+  let CaseE (in_mixop, in_tup, in_ch) = lhs.it in
   let TupE [in_z; in_stack] = in_tup.it in
-  let CaseE (out_mixop, out_tup) = rhs.it in
+  let CaseE (out_mixop, out_tup, out_ch) = rhs.it in
   let TupE [out_z; out_stack] = out_tup.it in
   let quants', in_stack', out_stack', prems' = transform_step_vals envr in_stack out_stack prems in
   let in_tup' = TupE [in_z; in_stack'] $> in_tup in
-  let lhs' = CaseE (in_mixop, in_tup') $> lhs in
+  let lhs' = CaseE (in_mixop, in_tup', in_ch) $> lhs in
   let out_tup' = TupE [out_z; out_stack'] $> out_tup in
-  let rhs' = CaseE (out_mixop, out_tup') $> rhs in
-  animate_clause0 envr fid (oid, DefD (quants @ quants', [ ExpA lhs' $ lhs'.at ], rhs', prems') $> cl)
+  let rhs' = CaseE (out_mixop, out_tup', out_ch) $> rhs in
+  animate_clause0 envr fid ps (oid, DefD (quants @ quants', [ ExpA lhs' $ lhs'.at ], rhs', prems') $> cl)
 
-let transform_step_pure_clause envr fid (fc: func_clause) : (func_clause, region * string) result =
+let transform_step_pure_clause envr fid ps (fc: func_clause) : (func_clause, region * string) Stdlib.result =
   let oid, cl = fc in
   let DefD (quants, [ {it = ExpA in_stack; _} ], out_stack, prems) = cl.it in
   let quants', in_stack', out_stack', prems' = transform_step_vals envr in_stack out_stack prems in
-  animate_clause0 envr fid (oid, DefD (quants @ quants', [ ExpA in_stack' $ in_stack.at ], out_stack', prems') $> cl)
+  animate_clause0 envr fid ps (oid, DefD (quants @ quants', [ ExpA in_stack' $ in_stack.at ], out_stack', prems') $> cl)
 
-let transform_step_read_clause envr fid (fc: func_clause) : (func_clause, region * string) result =
+let transform_step_read_clause envr fid ps (fc: func_clause) : (func_clause, region * string) Stdlib.result =
   let oid, cl = fc in
   let DefD (quants, [ {it = ExpA lhs; _} ], out_stack, prems) = cl.it in
-  let CaseE (in_mixop, in_tup) = lhs.it in
+  let CaseE (in_mixop, in_tup, in_ch) = lhs.it in
   let TupE [in_z; in_stack] = in_tup.it in
   let quants', in_stack', out_stack', prems' = transform_step_vals envr in_stack out_stack prems in
   let in_tup' = TupE [in_z; in_stack'] $> in_tup in
-  let lhs' = CaseE (in_mixop, in_tup') $> lhs in
-  animate_clause0 envr fid (oid, DefD (quants @ quants', [ ExpA lhs' $ lhs'.at ], out_stack', prems') $> cl)
+  let lhs' = CaseE (in_mixop, in_tup', in_ch) $> lhs in
+  animate_clause0 envr fid ps (oid, DefD (quants @ quants', [ ExpA lhs' $ lhs'.at ], out_stack', prems') $> cl)
 
 
-let animate_clause envr id osubid (fc: func_clause) : (func_clause option, region * string) result =
+let animate_clause envr id osubid ps (fc: func_clause) : (func_clause option, region * string) Stdlib.result =
   let orule_id, cl = fc in
   let fid = string_of_funcname id osubid $> id in
   let DefD (_, _, _, _) = cl.it in
@@ -1637,13 +1559,13 @@ let animate_clause envr id osubid (fc: func_clause) : (func_clause option, regio
   let add_ctxt = find_rule_hint !envr id.it rule_id "context_rule" |> Option.is_none in
   let ocl' =
     if is_step_rule id.it && add_ctxt then
-      transform_step_clause envr fid fc
+      transform_step_clause envr fid ps fc
     else if is_step_pure_rule id.it && add_ctxt then
-      transform_step_pure_clause envr fid fc
+      transform_step_pure_clause envr fid ps fc
     else if is_step_read_rule id.it && add_ctxt then
-      transform_step_read_clause envr fid fc
+      transform_step_read_clause envr fid ps fc
     else
-      animate_clause0 envr fid fc
+      animate_clause0 envr fid ps fc
   in
   match ocl' with
   | Ok cl' -> Ok (Some cl')
@@ -1656,7 +1578,7 @@ let animate_clause envr id osubid (fc: func_clause) : (func_clause option, regio
 let animate_func_def envr (fdef: func_def) : func_def =
   let (id, osubid, ps, typ, clauses, opartial) = fdef.it in
   let clauses' = List.fold_left (fun cls cl ->
-    match animate_clause envr id osubid cl with
+    match animate_clause envr id osubid ps cl with
     | Result.Ok (Some cl) -> cls @ [cl]
     | Result.Ok None -> cls
     | Result.Error (at, e) -> error at e

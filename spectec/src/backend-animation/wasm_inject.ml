@@ -206,7 +206,7 @@ let chk_val_instr env exp : exp M.m =
   let* exp' = chk_instr env exp in
   match exp.it with
   | SubE (e, t1, t2) when sub_typ env t1 (t_val ()) -> return exp'
-  | CaseE (mixop, _) ->
+  | CaseE (mixop, _, _) ->
     let tycases = as_variant_typ env (t_val ()) in
     if List.exists (fun (mixop', _, _) -> Xl.Mixop.eq mixop mixop') tycases then
       return exp'
@@ -321,9 +321,9 @@ let explicate_step_clause ~rule:step_rule env fid osubid cl nth =
   let* state, stack_instr, quant0, estack0, args' =
     if List.mem step_rule [Step; Step_read] then
       (match a.it with
-      | CaseE (mixop, ({ it = TupE [s; e]; _ } as tup)) when Value.vl_of_mixop mixop = [[];[";"];[]] ->
+      | CaseE (mixop, ({ it = TupE [s; e]; _ } as tup), _) when Value.vl_of_mixop mixop = [[];[";"];[]] ->
         let vstack0, estack0 = fresh_stack ~at:a.at () in
-        let args' = [ expA ~at:a.at (CaseE (mixop, TupE [s; estack0] $> tup) $> a) ] in
+        let args' = [ expA ~at:a.at (CaseE (mixop, TupE [s; estack0] $> tup, Unchecked) $> a) ] in
         return (s, e, ExpP (vstack0, t_instr ()) $ a.at, estack0, args')
       | _ -> throw ("Unexpected argument " ^ string_of_exp a)
       )
@@ -335,7 +335,7 @@ let explicate_step_clause ~rule:step_rule env fid osubid cl nth =
   let* state', stack_instr' =
     if step_rule = Step then
       (match exp.it with
-      | CaseE (mixop, { it = TupE [s; e]; _ }) when Value.vl_of_mixop mixop = [[];[";"];[]] -> return (s, e)
+      | CaseE (mixop, { it = TupE [s; e]; _ }, _) when Value.vl_of_mixop mixop = [[];[";"];[]] -> return (s, e)
       | _ -> throw ("Unexpected function body: " ^ string_of_exp exp)
       )
     else
@@ -412,7 +412,7 @@ let explicate_step_clause ~rule:step_rule env fid osubid cl nth =
   let exp' =
     if step_rule = Step then
       (match exp.it with
-      | CaseE (mixop, ({ it = TupE [s; e]; _ } as tup)) -> CaseE (mixop , TupE [s; estack2] $> tup) $> exp
+      | CaseE (mixop, ({ it = TupE [s; e]; _ } as tup), _) -> CaseE (mixop , TupE [s; estack2] $> tup, Unchecked) $> exp
       | _ -> assert false
       )
     else
@@ -910,13 +910,13 @@ let rec score_layers_merge ls1 ls2 : int =
 
 
 (* TODO: Turn off A-normalisation. *)
-let carefully_animate_func_clause env fid func_clause : func_clause M.m =
-  match A.animate_clause0 (ref env) fid func_clause with
+let carefully_animate_func_clause env fid ps func_clause : func_clause M.m =
+  match A.animate_clause0 (ref env) fid ps func_clause with
   | Error (at, msg) -> throw ("Failed to animate function clause (at " ^ string_of_region at ^ "): " ^ msg)
   | Ok func_clauses' -> return func_clauses'
 
-let carefully_animate_func_clauses env fid fcls : func_clause list M.m =
-  mapM (carefully_animate_func_clause env fid) fcls
+let carefully_animate_func_clauses env fid ps fcls : func_clause list M.m =
+  mapM (carefully_animate_func_clause env fid ps) fcls
 
 
 let merge_layers ls1 ls2 : layer list M.m =
@@ -1357,11 +1357,7 @@ let prose_gen_fdef (fdef: func_def) : (func_def * dl_def list) M.m =
   let* clauses'' = mapiM (explicate_clause !il_env id osubid) clauses' in
   let* clauses''', if_defs = match fmap_prems_clauses lift_otherwises clauses'' with
   | [] -> return ([], [])
-  (* TODO: 
-    1. Add flag to disable introduction of intermediate variables in animation (see bind_var_exp and bind_pat_exp in backend-animation/animate.ml), see inline in tree_merge_func_clausescc
-    2. pretty print exp in animate->merge output
-  *)
-  | _ -> (carefully_animate_func_clauses !il_env (fid $ id.at) >=> tree_merge_func_clauses !il_env fid) clauses''
+  | _ -> (carefully_animate_func_clauses !il_env (fid $ id.at) ps >=> tree_merge_func_clauses !il_env fid) clauses''
   in
   return ((id, osubid, ps, t, clauses''', opartial) $ fdef.at, if_defs)
 

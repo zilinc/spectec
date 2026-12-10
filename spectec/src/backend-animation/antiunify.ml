@@ -73,9 +73,9 @@ let rec merge_exp qs exp1 exp2 : quant list * exp * Subst.t * Subst.t =
     | ProjE (e1, i1), ProjE (e2, i2) when i1 = i2 -> 
       let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in 
       qs_au, ProjE (exp_au, i1) |> replace_it, subst1, subst2 
-    | CaseE (mixop1, e1), CaseE (mixop2, e2) when Eq.eq_mixop mixop1 mixop2 -> 
+    | CaseE (mixop1, e1, _), CaseE (mixop2, e2, _) when Eq.eq_mixop mixop1 mixop2 -> 
       let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in 
-      qs_au, CaseE (mixop1, exp_au) |> replace_it, subst1, subst2 
+      qs_au, CaseE (mixop1, exp_au, Unchecked) |> replace_it, subst1, subst2 
     | UncaseE (e1, mixop1), UncaseE (e2, mixop2) when Eq.eq_mixop mixop1 mixop2 -> 
       let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in 
       qs_au, UncaseE (exp_au, mixop1) |> replace_it, subst1, subst2 
@@ -85,7 +85,7 @@ let rec merge_exp qs exp1 exp2 : quant list * exp * Subst.t * Subst.t =
     | TheE exp1, TheE exp2 ->
       let qs_au, exp_au, subst1, subst2 = merge_exp qs exp1 exp2 in 
       qs_au, TheE (exp_au) |> replace_it, subst1, subst2
-    | StrE efs1, StrE efs2 when 
+    | StrE (efs1, _), StrE (efs2, _) when 
       List.length efs1 = List.length efs2 && 
       List.for_all2 (fun (a1, _) (a2, _) -> Il.Eq.eq_atom a1 a2) efs1 efs2 ->
       let zipped = List.map2 
@@ -100,7 +100,7 @@ let rec merge_exp qs exp1 exp2 : quant list * exp * Subst.t * Subst.t =
       let subst2_list = List.map (fun (_, _, _, _, s2) -> s2) zipped in
       let combined_subst1 = List.fold_left Subst.union Subst.empty subst1_list in
       let combined_subst2 = List.fold_left Subst.union Subst.empty subst2_list in
-      List.concat qs_list, StrE efs' |> replace_it, combined_subst1, combined_subst2
+      List.concat qs_list, StrE (efs', Unchecked) |> replace_it, combined_subst1, combined_subst2
     | DotE (e1, atom1), DotE (e2, atom2) when Il.Eq.eq_atom atom1 atom2 ->
       let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
       qs_au, DotE (exp_au, atom1) |> replace_it, subst1, subst2
