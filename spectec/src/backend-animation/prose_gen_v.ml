@@ -1282,7 +1282,7 @@ let rec pp_exp ind (e : exp) : string =
     "(" ^ pp_exp ind a ^ ")\n" ^ pad ind ^ "/\\ (" ^ pp_exp ind b ^ ")"
   | _ -> "\n" ^ (pad ind) ^ string_of_exp e
 
-let rec pp_tree  ind (t : tree) : string =
+let rec pp_tree ind (t : tree) : string =
   let pad  = String.make (2 * ind) ' ' in
   match t with
   | Rhs (oid, e) ->
@@ -1309,9 +1309,9 @@ let pp_func_clause show_quants fid ((_, cl) : func_clause) : string =
   String.concat "\n" (List.map (fun p -> "  -- " ^ pp_prem p) prems)
 
 let observe_merge env (fdef : func_def) : unit =
-  let (id, osubid, _, _, _, _) = (Antiunify.au_rule_fdef fdef).it in
+  let (id, osubid, _, _, _, _) = (Antiunify_v.au_rule_fdef fdef).it in
   let fid = string_of_funcname id osubid in
-  let (_, _, _, _, clauses, _) = (Antiunify.au_rule_fdef fdef).it in
+  let (_, _, _, _, clauses, _) = (Antiunify_v.au_rule_fdef fdef).it in
   let header s = print_endline (Printf.sprintf "===== %s %s =====" s fid) in
   header "Merging rule";
   print_endline (string_of_tree (merge_clause_to_tree clauses));
@@ -1327,7 +1327,7 @@ let observe_merge env (fdef : func_def) : unit =
 
 let should_observe (fdef : func_def) : bool =
   let (id, _, _, _, _, _) = fdef.it in
-  List.mem id.it Antiunify.target_names
+  List.mem id.it Antiunify_v.target_names
   
 (* ************************************************************************** *)
 (*  Prose gen main driver                                                     *)

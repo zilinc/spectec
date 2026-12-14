@@ -1,5 +1,4 @@
 (* Configuration *)
-open Backend_animation.Def
 
 let name = "spectec"
 let version = "0.5"
@@ -231,7 +230,6 @@ let argspec = Arg.align (
   "--new-interpreter", Arg.Rest_all (fun args -> target := Animate; new_interpreter_args := Some args), " New meta-interpreter";
   "--new-interpreter-v", Arg.Rest_all (fun args -> target := Animate; new_interpreter_args := Some args; vl := true), " New meta-interpreter VL";
   "--repl", Arg.String (fun main -> target := Animate; repl_main := Some main), " Run REPL by specifying the main function";
-  "--new-prose-v", Arg.String (fun ofile -> target := Animate; new_prose_ofile := Some ofile; vl := true), " New prose generation";
   "--prose-neo", Arg.String (fun ofile -> target := ProseNeo; new_prose_ofile := Some ofile; vl := true), " Prose generation NEO";
   "-ll-ani", Arg.String (fun s -> Backend_animation.Interpreter_v.(verbose := s :: !verbose)), "Logging switches for IL meta-interpreter";
   "--debug", Arg.Unit (fun () -> Backend_interpreter.Debugger.debug := true),
@@ -460,24 +458,11 @@ let () =
         Backend_animation.Main_repl.run env dl main
       | None -> ()
       );
-      (match !new_prose_ofile with
-      | Some ofile ->
-        log ("Generating prose as plain text in " ^ ofile);
-        Backend_animation.Main_prose_v.text_prose dl ofile
-      | None -> ()
-      )
     | ProseNeo ->
-      log "Translating to DL...";
-      let env, pp_dl = Backend_animation.Main_animate.pp il false in
       (match !new_prose_ofile with
       | Some ofile ->
-        log ("Imperative step injection");
-        let dl = Backend_animation.Main_prose_v.inject_prose env pp_dl !animate_no_anf in
-        let injected_s = Backend_animation.Def.string_of_dl_script dl in
-        (*let injected_s = Backend_animation.Prose_v.text_prose_script dl in*) 
-        let oc = open_out ofile in
-        Printf.fprintf oc "%s\n" injected_s;
-        close_out oc;
+        log ("Generating prose in " ^ ofile ^ "...");
+        Backend_animation.Main_prose_v.run il !animate_no_anf ofile
       | None -> assert false
       )
     );

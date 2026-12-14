@@ -1,15 +1,6 @@
-open Prose_v
 open Il.Ast
 open Il.Env
 open Util.Source
-
-
-let text_prose dl ofile =
-  let prose = text_prose_script dl in
-  let oc = open_out ofile in
-  Printf.fprintf oc "%s\n" prose;
-  close_out oc;
-  ()
 
 
 let build_prose_rule_hint (env: Il.Env.t) =
@@ -22,8 +13,14 @@ let build_prose_rule_hint (env: Il.Env.t) =
     | _ -> None
   ) env.hints
 
-
-let inject_prose env dl no_anf =
-  let no_prose = build_prose_rule_hint env in
-  let dl' = Wasm_inject.prose_gen_dl env dl no_prose no_anf in
-  dl'
+let run il no_anf out_file =
+  (* pp guarantees that the animation hints are used appropriately. *)
+  let env, pp_dl = Main_animate.pp il false in
+  let hints = build_prose_rule_hint env in
+  let dl = Prose_gen_v.prose_gen_dl env pp_dl hints no_anf in
+  (* Pretty-print the DL AST for debugging. *)
+  let prose = Def.string_of_dl_script dl in
+  (* let prose = Prose_print_v.text_prose_script dl in *)
+  let chan = open_out out_file in
+  Printf.fprintf chan "%s\n" prose;
+  close_out chan

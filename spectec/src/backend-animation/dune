@@ -50,12 +50,12 @@
     spectest_v_ocaml
     main_interpret_v
     main_runner_v
-    main_prose_v
     main_repl
     ; prose
-    antiunify
-    wasm_inject
-    prose_v
+    main_prose_v
+    antiunify_v
+    prose_gen_v
+    prose_print_v
   )
 )
 
