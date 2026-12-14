@@ -1308,27 +1308,7 @@ let pp_func_clause show_quants fid ((_, cl) : func_clause) : string =
   string_of_args as_ ^ " = " ^ string_of_exp e ^ "\n" ^
   String.concat "\n" (List.map (fun p -> "  -- " ^ pp_prem p) prems)
 
-let observe_merge env (fdef : func_def) : unit =
-  let (id, osubid, _, _, _, _) = (Antiunify_v.au_rule_fdef fdef).it in
-  let fid = string_of_funcname id osubid in
-  let (_, _, _, _, clauses, _) = (Antiunify_v.au_rule_fdef fdef).it in
-  let header s = print_endline (Printf.sprintf "===== %s %s =====" s fid) in
-  header "Merging rule";
-  print_endline (string_of_tree (merge_clause_to_tree clauses));
-  header "Lowered";
-  let (r, ctx) = tree_merge_func_clauses env fid clauses |> run_logger in
-  match r with
-  | Ok (cls, defs) ->
-    List.iter (fun d -> print_endline (string_of_dl_def d)) defs;
-    List.iter (fun cl -> print_endline (pp_func_clause false fid cl)) cls
-  | Error e ->
-    print_endline "[E] lowering failed:";
-    print_endline (string_of_ctx_error ctx e)
 
-let should_observe (fdef : func_def) : bool =
-  let (id, _, _, _, _, _) = fdef.it in
-  List.mem id.it Antiunify_v.target_names
-  
 (* ************************************************************************** *)
 (*  Prose gen main driver                                                     *)
 (* ************************************************************************** *)
@@ -1364,9 +1344,8 @@ let prose_gen_fdef (fdef: func_def) : (func_def * dl_def list) M.m =
 let rec prose_gen_def def : dl_def list M.m = match def with
   | TypeDef _ -> return [def]
   | FuncDef fdef ->
-      if should_observe fdef then observe_merge !il_env fdef;
-      let* fdef', if_defs = prose_gen_fdef fdef in
-      return (if_defs @ [FuncDef fdef'])
+    let* fdef', if_defs = prose_gen_fdef fdef in
+    return (if_defs @ [FuncDef fdef'])
   | RecDef defs -> let* defs' = List.concat <$> mapM prose_gen_def defs in return [RecDef defs']
 
 let prose_gen_dl (env: Il.Env.t) dl hints no_anf : dl_def list =
