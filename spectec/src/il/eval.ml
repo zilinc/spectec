@@ -709,6 +709,17 @@ and reduce_prem env prem : subst option result =
     | Ok (Some _s) -> Error None
     | Error _ -> Ok (Some Subst.empty)
     )
+  | CondPr (prem1, br1, br2) ->
+    let reduce_branch env (prems, xes) =
+      let*** s = reduce_prems env Subst.empty prems in
+      (* TODO(zilinc): This is just a type-correct template and is totally meaningless. *)
+      Ok (Some s)
+    in
+    (match reduce_prem env prem1 with
+    | Ok None -> reduce_branch env br1
+    | Error None -> reduce_branch env br2
+    | Ok (Some _) | Error (Some _) -> Error None
+    )
   | IterPr (prem1, iterexp) ->
     let** iter', xes' = reduce_iterexp false env iterexp in
     (* Distinguish between let-defined variables, which flow outwards,

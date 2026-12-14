@@ -12,7 +12,6 @@ let space f x = " " ^ f x ^ " "
 
 let print_notes = ref false
 
-let pad n = String.make (2 * n) ' '
 
 (* Identifiers *)
 
@@ -209,10 +208,12 @@ and string_of_path p =
   ) ^
   (if !print_notes then ")@[" ^ string_of_typ p.note ^ "]" else "")
 
-and string_of_iterexp (iter, xes) =
-  string_of_iter iter ^ "{" ^ String.concat ", "
+and string_of_bindings xes =
+  "{" ^ String.concat ", "
     (List.map (fun (x, e) -> string_of_id x ^ " <- " ^ string_of_exp e) xes) ^ "}"
 
+and string_of_iterexp (iter, xes) =
+  string_of_iter iter ^ string_of_bindings xes
 
 (* Grammars *)
 
@@ -231,23 +232,12 @@ and string_of_sym g =
 
 (* Premises *)
 
-
-and pp_exp ind (e : exp) : string =
-  match e.it with
-  | IfE (c, a, b) ->
-    "IfE " ^ pp_exp (ind + 2) c ^ "\n" ^
-    pad (ind + 1) ^ "Then " ^ pp_exp (ind + 2) a ^ "\n" ^
-    pad (ind + 1) ^ "Else " ^ pp_exp (ind + 2) b
-  | BinE (`AndOp, _, a, b) ->
-    "" ^ pp_exp ind a ^ "\n" ^ pad ind ^ "/\\ " ^ pp_exp ind b ^ ""
-  | _ -> "\n" ^ (pad ind) ^ string_of_exp e
-
 and string_of_prem prem =
   match prem.it with
   | RulePr (x, as1, mixop, e) ->
     string_of_id x ^ string_of_args as1 ^ ": " ^
     string_of_mixop mixop ^ string_of_exp_args e
-  | IfPr e -> "IfPr " ^ pp_exp 1 e
+  | IfPr e -> "if " ^ string_of_exp e
   | LetPr (qs, e1, e2) ->
     "let" ^ string_of_quants qs ^ " " ^
     string_of_exp e1 ^ " = " ^ string_of_exp e2
@@ -257,6 +247,16 @@ and string_of_prem prem =
   | IterPr (prem', iter) ->
     "(" ^ string_of_prem prem' ^ ")" ^ string_of_iterexp iter
   | NegPr prem' -> "~ " ^ string_of_prem prem'
+  | CondPr (prem', br1, br2) ->
+    let (prems1, xes1) = br1 in
+    let (prems2, xes2) = br2 in
+    "cond " ^ string_of_prem prem' ^ "\n" ^
+    "then (\n" ^
+      (List.map (fun prem1 -> "  " ^ string_of_prem prem1 ^ "\n") prems1 |> String.concat "") ^
+    ")" ^ string_of_bindings xes1 ^ "\n" ^
+    "else (" ^
+      (List.map (fun prem2 -> "  " ^ string_of_prem prem2 ^ "\n") prems2 |> String.concat "") ^
+    ")" ^ string_of_bindings xes2
 
 
 (* Definitions *)

@@ -154,6 +154,8 @@ and prod = prod' phrase
 and prod' =
   | ProdD of quant list * sym * exp * prem list       (* grammar production *)
 
+and branch = prem list * (id * exp) list
+
 and prem = prem' phrase
 and prem' =
   | RulePr of id * arg list * mixop * exp             (* premise *)
@@ -162,7 +164,8 @@ and prem' =
   | ElsePr                                            (* otherwise *)
   | IterPr of prem * iterexp                          (* iteration *)
   | NegPr of prem                                     (* negated premise *)
-
+  | CondPr of prem * branch * branch                  (* conditional premise *)
+ 
 and hintdef = hintdef' phrase
 and hintdef' =
   | TypH of id * hint list
