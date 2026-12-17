@@ -292,6 +292,15 @@ let subst_sym s g = if s = empty then g else subst_sym s g
 let subst_prem s pr = if s = empty then pr else subst_prem s pr
 let subst_prems s prs = if s = empty then prs else subst_prems s prs
 
+
+(* [compose s1 s2]: apply [s2] to the co-domain of [s1] *)
+let compose (s1: subst) (s2: subst) =
+  { varid = Map.map (subst_exp s2) s1.varid;
+    typid = Map.map (subst_typ s2) s1.typid;
+    defid = Map.map (subst_defid s2) s1.defid;
+    gramid = Map.map (subst_sym s2) s1.gramid;
+  }
+
 let string_of_subst s =
   let m = s.varid in
   String.concat "\n" (Map.bindings m |> List.map (fun (x, e) -> x ^ " ↦ " ^ Print.string_of_exp e))

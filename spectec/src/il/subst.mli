@@ -8,6 +8,7 @@ type t = subst
 val empty : subst
 val union : subst -> subst -> subst (* right overrides *)
 val is_empty : subst -> bool
+val compose : subst -> subst -> subst
 
 val add_varid : subst -> id -> exp -> subst
 val add_typid : subst -> id -> typ -> subst

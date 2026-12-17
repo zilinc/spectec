@@ -20,6 +20,7 @@ sig
   val flatten_opt : 'a option list -> 'a list option
   val fold_lefti : (int -> 'acc -> 'a -> 'acc) -> 'acc -> 'a list -> 'acc
   val group_by : ('a -> 'a -> bool) -> 'a list -> 'a list list
+  val transpose : 'a list list -> 'a list list
 
   (**
   `combination xss`: Construct all the combinations of picking one element from each
@@ -39,7 +40,9 @@ sig
   val unzip : ('a * 'b) list -> 'a list * 'b list
   val unzip3 : ('a * 'b * 'c) list -> 'a list * 'b list * 'c list
   val unzip4 : ('a * 'b * 'c * 'd) list -> 'a list * 'b list * 'c list * 'd list
+  val zip3 : 'a list -> 'b list -> 'c list -> ('a * 'b * 'c) list
   val mapi2 : (int -> 'a -> 'b -> 'c) -> 'a list -> 'b list -> 'c list
+  val map3 : ('a -> 'b -> 'c -> 'd) -> 'a list -> 'b list -> 'c list -> 'd list
 end
 
 module Char :

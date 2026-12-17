@@ -1,18 +1,27 @@
 open Il.Ast
-open Def
-open Util.Source
-open Il
+open Il.Print
+open Il.Eq
 open Il_util
+open Def
+open Util
+open Source
+open Lib.Fun
+module Subst = Il.Subst
 
-module Map = Map.Make(String)
 
-module S = Util.Lib.State(Subst)
-open S
+(* Error *)
 
+(* It shadows the [error] function imported in [Il_util]. *)
+let error at msg = Error.error at "animation/anti-unify" msg
+
+let cannot_antiunify ?(at=no) e1 e2 = error at ("Cannot anti-unify " ^ string_of_exp e1 ^ " with " ^ string_of_exp e2)
 
 (* For new variable names *)
 let fresh_oracle = ref 0
-let fresh_id (oname: string option) at : id =
+
+let reset_oracle () = fresh_oracle := 0
+
+let fresh_id ?(at=no) (oname: string option) : id =
   let i = !fresh_oracle in
   fresh_oracle := !fresh_oracle + 1;
   let name n onm = "__v" ^ string_of_int n ^
@@ -22,240 +31,260 @@ let fresh_id (oname: string option) at : id =
   in
   name i oname $ at
 
-let rec merge_exp qs exp1 exp2 : quant list * exp * Subst.t * Subst.t =
-  let replace_it it = { exp1 with it = it } in
-  if Il.Eq.eq_exp exp1 exp2 then
+let rec au_exp exp1 exp2 : quant list * exp * Subst.t * Subst.t =
+  (* FIXME(zilinc): maybe need to pass in the parameter type and re-annotate. *)
+  match exp1.it, exp2.it with
+  | _ when  eq_exp exp1 exp2 ->
     [], exp1, Subst.empty, Subst.empty
-  else
-    match exp1.it, exp2.it with
-    | VarE id1, VarE _ ->
-      [], exp1, Subst.add_varid Subst.empty id1 exp2, Subst.empty
-    | BoolE b1, BoolE b2 ->
-      let id' = fresh_id (Some "new_quant") exp1.at in
-      let param' = (ExpP (id', exp1.note)) $ exp1.at in
-      let exp' : exp = (VarE id') |> replace_it in
-      [param'], exp', Subst.add_varid Subst.empty id' exp1, Subst.add_varid Subst.empty id' exp2
-    | NumE _, NumE _ ->
-      let id' = fresh_id (Some "new_quant") exp1.at in
-      let param' = (ExpP (id', exp1.note)) $ exp1.at in
-      let exp' : exp = (VarE id') |> replace_it in
-      [param'], exp', Subst.add_varid Subst.empty id' exp1, Subst.add_varid Subst.empty id' exp2
-    | TextE _, TextE _ ->
-      let id' = fresh_id (Some "new_quant") exp1.at in
-      let param' = (ExpP (id', exp1.note)) $ exp1.at in
-      let exp' : exp = (VarE id') |> replace_it in
-      [param'], exp', Subst.add_varid Subst.empty id' exp1, Subst.add_varid Subst.empty id' exp2
-    | UnE (unop1, nt1, e1), UnE (unop2, nt2, e2) when unop1 = unop2 && nt1 = nt2 ->
-      let (qs_au, exp_au, subst1, subst2) = merge_exp qs e1 e2 in
-      let exp' : exp = (UnE (unop1, nt1, exp_au)) |> replace_it in
-      qs_au, exp', subst1, subst2
-    | BinE (binop1, nt1, e1, e1'), BinE (binop2, nt2, e2, e2') when binop1 = binop2 && nt1 = nt2 ->
-      let (qs_au, exp_au, subst1, subst2) = merge_exp qs e1 e2 in
-      let (qs_au', exp_au', subst1', subst2') = merge_exp qs e1' e2' in
-      let combined_subst1 = Subst.union subst1 subst1' in
-      let combined_subst2 = Subst.union subst2 subst2' in
-      let exp' : exp = (BinE (binop1, nt1, exp_au, exp_au')) |> replace_it in
-      qs_au @ qs_au', exp', combined_subst1, combined_subst2
-    | CmpE (cmpop1, nt1, e1, e1'), CmpE (cmpop2, nt2, e2, e2') when cmpop1 = cmpop2 && nt1 = nt2 ->
-      let (qs_au, exp_au, subst1, subst2) = merge_exp qs e1 e2 in
-      let (qs_au', exp_au', subst1', subst2') = merge_exp qs e1' e2' in
-      let combined_subst1 = Subst.union subst1 subst1' in
-      let combined_subst2 = Subst.union subst2 subst2' in
-      let exp' : exp = (CmpE (cmpop1, nt1, exp_au, exp_au')) |> replace_it in
-      qs_au @ qs_au', exp', combined_subst1, combined_subst2
-    | TupE es1, TupE es2 when List.length es1 = List.length es2 ->
-      let zipped_exps = List.map2 (merge_exp qs) es1 es2 in
-      let qs_list, exp_list, subst1_list, subst2_list = Util_ocaml.unzip4 zipped_exps in
-      let combined_subst1 = List.fold_left (Subst.union) Subst.empty subst1_list in
-      let combined_subst2 = List.fold_left (Subst.union) Subst.empty subst2_list in
-      List.concat qs_list, TupE exp_list  |> replace_it, combined_subst1, combined_subst2
-    | ProjE (e1, i1), ProjE (e2, i2) when i1 = i2 ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      qs_au, ProjE (exp_au, i1) |> replace_it, subst1, subst2
-    | CaseE (mixop1, e1, _), CaseE (mixop2, e2, _) when Eq.eq_mixop mixop1 mixop2 ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      qs_au, CaseE (mixop1, exp_au, Unchecked) |> replace_it, subst1, subst2
-    | UncaseE (e1, mixop1), UncaseE (e2, mixop2) when Eq.eq_mixop mixop1 mixop2 ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      qs_au, UncaseE (exp_au, mixop1) |> replace_it, subst1, subst2
-    | OptE (Some e1), OptE (Some e2) ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      qs_au, OptE (Some exp_au) |> replace_it, subst1, subst2
-    | TheE exp1, TheE exp2 ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs exp1 exp2 in
-      qs_au, TheE (exp_au) |> replace_it, subst1, subst2
-    | StrE (efs1, _), StrE (efs2, _) when
-      List.length efs1 = List.length efs2 &&
-      List.for_all2 (fun (a1, _) (a2, _) -> Il.Eq.eq_atom a1 a2) efs1 efs2 ->
-      let zipped = List.map2
-        (fun (a, e1') (_, e2') ->
-          let qs_au, exp_au, s1, s2 = merge_exp qs e1' e2' in
-          (a, qs_au, exp_au, s1, s2)
-        )
-        efs1 efs2 in
-      let qs_list = List.map (fun (_, q, _, _, _) -> q) zipped in
-      let efs' = List.map (fun (a, _, e, _, _) -> (a, e)) zipped in
-      let subst1_list = List.map (fun (_, _, _, s1, _) -> s1) zipped in
-      let subst2_list = List.map (fun (_, _, _, _, s2) -> s2) zipped in
-      let combined_subst1 = List.fold_left Subst.union Subst.empty subst1_list in
-      let combined_subst2 = List.fold_left Subst.union Subst.empty subst2_list in
-      List.concat qs_list, StrE (efs', Unchecked) |> replace_it, combined_subst1, combined_subst2
-    | DotE (e1, atom1), DotE (e2, atom2) when Il.Eq.eq_atom atom1 atom2 ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      qs_au, DotE (exp_au, atom1) |> replace_it, subst1, subst2
-    | CompE (e1, e1'), CompE (e2, e2') ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      let qs_au', exp_au', subst1', subst2' = merge_exp qs e1' e2' in
-      qs_au @ qs_au', CompE (exp_au, exp_au') |> replace_it, Subst.union subst1 subst1', Subst.union subst2 subst2'
-    | ListE es1, ListE es2 when List.length es1 = List.length es2 ->
-      let zipped = List.map2 (merge_exp qs) es1 es2 in
-      let qs_list, exp_list, subst1_list, subst2_list = Util_ocaml.unzip4 zipped in
-      let combined_subst1 = List.fold_left Subst.union Subst.empty subst1_list in
-      let combined_subst2 = List.fold_left Subst.union Subst.empty subst2_list in
-      List.concat qs_list, ListE exp_list |> replace_it, combined_subst1, combined_subst2
-    | LiftE e1, LiftE e2 ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      qs_au, LiftE exp_au |> replace_it, subst1, subst2
-    | MemE (e1, e1'), MemE (e2, e2') ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      let qs_au', exp_au', subst1', subst2' = merge_exp qs e1' e2' in
-      qs_au @ qs_au', MemE (exp_au, exp_au') |> replace_it,
-      Subst.union subst1 subst1', Subst.union subst2 subst2'
-    | LenE e1, LenE e2 ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      qs_au, LenE exp_au |> replace_it, subst1, subst2
-    | CatE (e1, e1'), CatE (e2, e2') ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      let qs_au', exp_au', subst1', subst2' = merge_exp qs e1' e2' in
-      qs_au @ qs_au', CatE (exp_au, exp_au') |> replace_it,
-      Subst.union subst1 subst1', Subst.union subst2 subst2'
-    | IdxE (e1, e1'), IdxE (e2, e2') ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      let qs_au', exp_au', subst1', subst2' = merge_exp qs e1' e2' in
-      qs_au @ qs_au', IdxE (exp_au, exp_au') |> replace_it,
-      Subst.union subst1 subst1', Subst.union subst2 subst2'
-    | SliceE (e1, e1', e1''), SliceE (e2, e2', e2'') ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      let qs_au', exp_au', subst1', subst2' = merge_exp qs e1' e2' in
-      let qs_au'', exp_au'', subst1'', subst2'' = merge_exp qs e1'' e2'' in
-      qs_au @ qs_au' @ qs_au'', SliceE (exp_au, exp_au', exp_au'') |> replace_it, Subst.union (Subst.union subst1 subst1') subst1'', Subst.union (Subst.union subst2 subst2') subst2''
-    | UpdE (e1, path1, e1'), UpdE (e2, path2, e2') when Il.Eq.eq_path path1 path2 ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      let qs_au', exp_au', subst1', subst2' = merge_exp qs e1' e2' in
-      qs_au @ qs_au', UpdE (exp_au, path1, exp_au') |> replace_it,
-      Subst.union subst1 subst1', Subst.union subst2 subst2'
-    | ExtE (e1, path1, e1'), ExtE (e2, path2, e2') when Il.Eq.eq_path path1 path2 ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      let qs_au', exp_au', subst1', subst2' = merge_exp qs e1' e2' in
-      qs_au @ qs_au', ExtE (exp_au, path1, exp_au') |> replace_it,
-      Subst.union subst1 subst1', Subst.union subst2 subst2'
-    | IfE (e1, e1', e1''), IfE (e2, e2', e2'') ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      let qs_au', exp_au', subst1', subst2' = merge_exp qs e1' e2' in
-      let qs_au'', exp_au'', subst1'', subst2'' = merge_exp qs e1'' e2'' in
-      qs_au @ qs_au' @ qs_au'', IfE (exp_au, exp_au', exp_au'') |> replace_it,
-      Subst.union (Subst.union subst1 subst1') subst1'',
-      Subst.union (Subst.union subst2 subst2') subst2''
-    | CallE (id1, args1), CallE (id2, args2) when Il.Eq.eq_id id1 id2 ->
-      let merge_arg a1 a2 =
-        match a1.it, a2.it with
-        | ExpA ea1, ExpA ea2 ->
-          let qs_au, exp_au, subst1, subst2 = merge_exp qs ea1 ea2 in
-          qs_au, (ExpA exp_au $ a1.at), subst1, subst2
-        | TypA _, TypA _ | DefA _, DefA _ | GramA _, GramA _ when Il.Eq.eq_arg a1 a2 ->
-          [], a1, Subst.empty, Subst.empty
-        | _ -> failwith "merge_exp: cannot anti-unify CallE argument"
-      in
-      let zipped = List.map2 merge_arg args1 args2 in
-      let qs_list, args_list, subst1_list, subst2_list = Util_ocaml.unzip4 zipped in
-      let combined_subst1 = List.fold_left Subst.union Subst.empty subst1_list in
-      let combined_subst2 = List.fold_left Subst.union Subst.empty subst2_list in
-      List.concat qs_list, CallE (id1, args_list) |> replace_it,
-      combined_subst1, combined_subst2
-    | IterE (e1, iterexp1), IterE (e2, iterexp2) when Il.Eq.eq_iterexp iterexp1 iterexp2 ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      qs_au, IterE (exp_au, iterexp1) |> replace_it, subst1, subst2
-    | CvtE (e1, nt1, nt1'), CvtE (e2, nt2, nt2') when nt1 = nt2 && nt1' = nt2' ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      qs_au, CvtE (exp_au, nt1, nt1') |> replace_it, subst1, subst2
-    | SubE (e1, typ1, typ1'), SubE (e2, typ2, typ2')
-      when Il.Eq.eq_typ typ1 typ2 && Il.Eq.eq_typ typ1' typ2' ->
-      let qs_au, exp_au, subst1, subst2 = merge_exp qs e1 e2 in
-      qs_au, SubE (exp_au, typ1, typ1') |> replace_it, subst1, subst2
-    | _, _ ->
-      let id' = fresh_id (Some "new_quant") exp1.at in
-      let param' = (ExpP (id', exp1.note)) $ exp1.at in
-      let exp' : exp = (VarE id') |> replace_it in
-      [param'], exp', Subst.add_varid Subst.empty id' exp1, Subst.add_varid Subst.empty id' exp2
-
-let compose_substs (new_subst : Subst.t) (old_subst : Subst.t) : Subst.t =
-  Subst.Map.to_list new_subst.varid
-  |> List.fold_left
-       (fun acc (v, e) ->
-        let id : id = v $ no_region in
-        Subst.add_varid acc id (Subst.subst_exp old_subst e))
-       Subst.empty
-
-let anti_unify (es : exp list) : quant list * exp * Subst.t list =
-  match es with
-  | [] -> invalid_arg "anti-unification expression list arg is empty"
-  | [e] -> [], e, [Subst.empty]
-  | e0 :: es' ->
-    let qs, tmpl, substs =
-      List.fold_left
-        (fun (qs_acc, tmpl_acc, substs_acc) e_next ->
-          let qs', tmpl', s_acc, s_next = merge_exp qs_acc tmpl_acc e_next in
-          let substs_acc' = List.map (compose_substs s_acc) substs_acc in
-          qs', tmpl', substs_acc' @ [s_next])
-        ([], e0, [Subst.empty])
-        es'
+  | UnE (unop1, nt1, e1), UnE (unop2, nt2, e2) when unop1 = unop2 && nt1 = nt2 ->
+    let (qs, e, s1, s2) = au_exp e1 e2 in
+    let exp' = UnE (unop1, nt1, e) $$ no % exp1.note in
+    qs, exp', s1, s2
+  | BinE (binop1, nt1, e11, e12), BinE (binop2, nt2, e21, e22) when binop1 = binop2 && nt1 = nt2 ->
+    let (qs1, e1, s11, s21) = au_exp e11 e21 in
+    let (qs2, e2, s12, s22) = au_exp e12 e22 in
+    let s1 = Subst.union s11 s12 in
+    let s2 = Subst.union s21 s22 in
+    let exp' = BinE (binop1, nt1, e1, e2) $$ no % exp1.note in
+    qs1 @ qs2, exp', s1, s2
+  | CmpE (cmpop1, nt1, e11, e12), CmpE (cmpop2, nt2, e21, e22) when cmpop1 = cmpop2 && nt1 = nt2 ->
+    let (qs1, e1, s11, s21) = au_exp e11 e21 in
+    let (qs2, e2, s12, s22) = au_exp e12 e22 in
+    let s1 = Subst.union s11 s12 in
+    let s2 = Subst.union s21 s22 in
+    let exp' = CmpE (cmpop1, nt1, e1, e2) $$ no % exp1.note in
+    qs1 @ qs2, exp', s1, s2
+  | TupE es1, TupE es2 when List.length es1 = List.length es2 ->
+    let (qss, es, s1s, s2s) = List.map2 au_exp es1 es2 |> Lib.List.unzip4 in
+    let s1 = List.fold_left Subst.union Subst.empty s1s in
+    let s2 = List.fold_left Subst.union Subst.empty s2s in
+    let exp' = TupE es $$ no % exp1.note in
+    List.concat qss, exp', s1, s2
+  | ProjE (e1, i1), ProjE (e2, i2) when i1 = i2 ->
+    let (qs, e, s1, s2) = au_exp e1 e2 in
+    let exp' = ProjE (e, i1) $$ no % exp1.note in
+    qs, exp', s1, s2
+  | CaseE (mixop1, e1, _), CaseE (mixop2, e2, _) when eq_mixop mixop1 mixop2 ->
+    let (qs, e, s1, s2) = au_exp e1 e2 in
+    let exp' = CaseE (mixop1, e, Unchecked) $$ no % exp1.note in
+    qs, exp', s1, s2
+  | UncaseE (e1, mixop1), UncaseE (e2, mixop2) when eq_mixop mixop1 mixop2 ->
+    let (qs, e, s1, s2) = au_exp e1 e2 in
+    let exp' = UncaseE (e, mixop1) $$ no % exp1.note in
+    qs, exp', s1, s2
+  | OptE (Some e1), OptE (Some e2) ->
+    let (qs, e, s1, s2) = au_exp e1 e2 in
+    let exp' = OptE (Some e) $$ no % exp1.note in
+    qs, exp', s1, s2
+  | TheE e1, TheE e2 ->
+    let (qs, e, s1, s2) = au_exp e1 e2 in
+    let exp' = TheE e $$ no % exp1.note in
+    qs, exp', s1, s2
+  | StrE (efs1, _), StrE (efs2, _) when
+    List.length efs1 = List.length efs2 &&
+    List.for_all2 (fun (a1, _) (a2, _) -> eq_atom a1 a2) efs1 efs2 ->
+    let (qss, efs, s1s, s2s) = List.map2 (fun (a, e1) (_, e2) ->
+      let (qs, e, s1, s2) = au_exp e1 e2 in
+      qs, (a, e), s1, s2
+    ) efs1 efs2 |> Lib.List.unzip4 in
+    let s1 = List.fold_left Subst.union Subst.empty s1s in
+    let s2 = List.fold_left Subst.union Subst.empty s2s in
+    let exp' = StrE (efs, Unchecked) $$ no % exp1.note in
+    List.concat qss, exp', s1, s2
+  | DotE (e1, atom1), DotE (e2, atom2) when eq_atom atom1 atom2 ->
+    let (qs, e, s1, s2) = au_exp e1 e2 in
+    let exp' = DotE (e, atom1) $$ no % exp1.note in
+    qs, exp', s1, s2
+  | CompE (e11, e12), CompE (e21, e22) ->
+    let (qs1, e1, s11, s21) = au_exp e11 e21 in
+    let (qs2, e2, s12, s22) = au_exp e12 e22 in
+    let s1 = Subst.union s11 s12 in
+    let s2 = Subst.union s21 s22 in
+    let exp' = CompE (e1, e2) $$ no % exp1.note in
+    qs1 @ qs2, exp', s1, s2
+  | ListE es1, ListE es2 when List.length es1 = List.length es2 ->
+    let (qss, es, s1s, s2s) = List.map2 au_exp es1 es2 |> Lib.List.unzip4 in
+    let s1 = List.fold_left Subst.union Subst.empty s1s in
+    let s2 = List.fold_left Subst.union Subst.empty s2s in
+    let exp' = ListE es $$ no % exp1.note in
+    List.concat qss, exp', s1, s2
+  | LiftE e1, LiftE e2 ->
+    let (qs, e, s1, s2) = au_exp e1 e2 in
+    let exp' = LiftE e $$ no % exp1.note in
+    qs, exp', s1, s2
+  | MemE (e11, e12), MemE (e21, e22) ->
+    let (qs1, e1, s11, s21) = au_exp e11 e21 in
+    let (qs2, e2, s12, s22) = au_exp e12 e22 in
+    let s1 = Subst.union s11 s12 in
+    let s2 = Subst.union s21 s22 in
+    let exp' = MemE (e1, e2) $$ no % exp1.note in
+    qs1 @ qs2, exp', s1, s2
+  | LenE e1, LenE e2 ->
+    let (qs, e, s1, s2) = au_exp e1 e2 in
+    let exp' = LenE e $$ no % exp1.note in
+    qs, exp', s1, s2
+  | CatE (e11, e12), CatE (e21, e22) ->
+    let (qs1, e1, s11, s21) = au_exp e11 e21 in
+    let (qs2, e2, s12, s22) = au_exp e12 e22 in
+    let s1 = Subst.union s11 s12 in
+    let s2 = Subst.union s21 s22 in
+    let exp' = CatE (e1, e2) $$ no % exp1.note in
+    qs1 @ qs2, exp', s1, s2
+  | IdxE (e11, e12), IdxE (e21, e22) ->
+    let (qs1, e1, s11, s21) = au_exp e11 e21 in
+    let (qs2, e2, s12, s22) = au_exp e12 e22 in
+    let s1 = Subst.union s11 s12 in
+    let s2 = Subst.union s21 s22 in
+    let exp' = IdxE (e1, e2) $$ no % exp1.note in
+    qs1 @ qs2, exp', s1, s2
+  | SliceE (e11, e12, e13), SliceE (e21, e22, e23) ->
+    let (qs1, e1, s11, s21) = au_exp e11 e21 in
+    let (qs2, e2, s12, s22) = au_exp e12 e22 in
+    let (qs3, e3, s13, s23) = au_exp e13 e23 in
+    let s1 = Subst.union (Subst.union s11 s12) s13 in
+    let s2 = Subst.union (Subst.union s21 s22) s23 in
+    let exp' = SliceE (e1, e2, e3) $$ no % exp1.note in
+    qs1 @ qs2 @ qs3, exp', s1, s2
+  | UpdE (e11, path1, e12), UpdE (e21, path2, e22) when compatible_path path1 path2 ->
+    let (qsp, path, sp1, sp2) = au_path path1 path2 in
+    let (qs1, e1, s11, s21) = au_exp e11 e21 in
+    let (qs2, e2, s12, s22) = au_exp e12 e22 in
+    let s1 = Subst.union (Subst.union s11 sp1) s12 in
+    let s2 = Subst.union (Subst.union s21 sp2) s22 in
+    let exp' = UpdE (e1, path, e2) $$ no % exp1.note in
+    qs1 @ qsp @ qs2, exp', s1, s2
+  | ExtE (e11, path1, e12), ExtE (e21, path2, e22) when compatible_path path1 path2 ->
+    let (qsp, path, sp1, sp2) = au_path path1 path2 in
+    let (qs1, e1, s11, s21) = au_exp e11 e21 in
+    let (qs2, e2, s12, s22) = au_exp e12 e22 in
+    let s1 = Subst.union (Subst.union s11 sp1) s12 in
+    let s2 = Subst.union (Subst.union s21 sp2) s22 in
+    let exp' = ExtE (e1, path, e2) $$ no % exp1.note in
+    qs1 @ qsp @ qs2, exp', s1, s2
+  | IfE (e11, e12, e13), IfE (e21, e22, e23) ->
+    let (qs1, e1, s11, s21) = au_exp e11 e21 in
+    let (qs2, e2, s12, s22) = au_exp e12 e22 in
+    let (qs3, e3, s13, s23) = au_exp e13 e23 in
+    let s1 = Subst.union (Subst.union s11 s12) s13 in
+    let s2 = Subst.union (Subst.union s21 s22) s23 in
+    let exp' = IfE (e1, e2, e3) $$ no % exp1.note in
+    qs1 @ qs2 @ qs3, exp', s1, s2
+  | CallE (id1, args1), CallE (id2, args2) when eq_id id1 id2 ->
+    let au_exp_arg arg1 arg2 = match arg1.it, arg2.it with
+    | ExpA e1, ExpA e2 ->
+      let (qs, e, s1, s2) = au_exp e1 e2 in
+      qs, ExpA e $ no, s1, s2
+    | TypA _, TypA _ | DefA _, DefA _ | GramA _, GramA _ when eq_arg arg1 arg2 ->
+      [], arg1, Subst.empty, Subst.empty
+    | _ -> assert false
     in
-    qs, tmpl, substs
+    let (qss, args, s1s, s2s) = List.map2 au_exp_arg args1 args2 |> Lib.List.unzip4 in
+    let s1 = List.fold_left Subst.union Subst.empty s1s in
+    let s2 = List.fold_left Subst.union Subst.empty s2s in
+    let exp' = CallE (id1, args) $$ no % exp1.note in
+    List.concat qss, exp', s1, s2
+  | IterE (e1, (iter1, xes1)), IterE (e2, (iter2, xes2)) when eq_iter iter1 iter2 ->
+    let (qs, e, s1, s2) = au_exp e1 e2 in
+    (* TODO: how to deal with the binding list??? *)
+    let exp' = IterE (e, (iter1, xes1)) $$ no % exp1.note in
+    qs, exp', s1, s2
+  | CvtE (e1, nt11, nt12), CvtE (e2, nt21, nt22) when nt11 = nt21 && nt12 = nt22 ->
+    let (qs, e, s1, s2) = au_exp e1 e2 in
+    let exp' = CvtE (e, nt11, nt12) $$ no % exp1.note in
+    qs, exp', s1, s2
+  | SubE (e1, t11, t12), SubE (e2, t21, t22) when eq_typ t11 t21 && eq_typ t12 t22 ->
+    let (qs, e, s1, s2) = au_exp e1 e2 in
+    let exp' = SubE (e, t11, t12) $$ no % exp1.note in
+    qs, exp', s1, s2
+  | VarE _, VarE _
+    (* We can't just do {v1 ↦ v2}, or simply to anti-unify v1 with an arbitrary expression exp2,
+       because it will break if there's non-linear occurrences of v1 within an argument or across
+       the function arguments.
+    *)
+  | BoolE _, BoolE _ | NumE _, NumE _| TextE _, TextE _
+    (* Remember that the case where [exp1] and [exp2] are equal has been handled above. *)
+  | _, _ ->
+    (* All other cases that [exp1] and [exp2] are structurally different. *)
+    let v = fresh_id None in
+    let s1 = Subst.(add_varid empty v exp1) in
+    let s2 = Subst.(add_varid empty v exp2) in
+    [ExpP (v, exp1.note) $ no], varE ~note:exp1.note v.it, s1, s2
 
-let lhs_of_clause ((_oid, cl) : func_clause) : exp =
-  match cl.it with
-  | DefD (_qs, [{ it = ExpA e; _ }], _exp, _prems) -> e
-  | DefD (_qs, args, _exp, _prems) ->
-    failwith (Printf.sprintf
-      "lhs_of_clause: expected a single ExpA argument, got %d args at %s"
-      (List.length args) (string_of_region cl.at))
+and compatible_path path1 path2 : bool =
+  match path1.it, path2.it with
+  | _, _ when eq_path path1 path2 -> true
+  | IdxP (p1, _), IdxP (p2, _) when compatible_path p1 p2 -> true
+  | SliceP (p1, _, _), SliceP (p2, _, _) when compatible_path p1 p2 -> true
+  | DotP (p1, atom1), DotP (p2, atom2) when eq_atom atom1 atom2 && compatible_path p1 p2 -> true
+  | _, _ -> false
 
-let subst_to_prems qs (subst : Subst.t) : prem list =
-  let vsubst = subst.varid |> Subst.Map.to_list in
-  let qs' = List.filter (fun q -> match q.it with
-  | ExpP (v, t) -> not (Subst.Map.mem v.it subst.varid)
-  | _ -> false
-  ) qs in
-  List.map (fun (x, e) -> LetPr (qs', varE ~note:e.note x, e) $ no) vsubst
+and au_path path1 path2 : quant list * path * Subst.t * Subst.t =
+  assert (compatible_path path1 path2);
+  match path1.it, path2.it with
+  | _, _ when eq_path path1 path2 -> ([], path1, Subst.empty, Subst.empty)
+  | IdxP (p1, e1), IdxP (p2, e2) ->
+    let (qsp, p, sp1, sp2) = au_path p1 p2 in
+    let (qse, e, se1, se2) = au_exp e1 e2 in
+    let s1 = Subst.union sp1 se1 in
+    let s2 = Subst.union sp2 se2 in
+    (qsp @ qse, IdxP (p, e) $$ no % path1.note, s1, s2)
+  | SliceP (p1, e11, e12), SliceP (p2, e21, e22) ->
+    let (qsp, p, sp1, sp2) = au_path p1 p2 in
+    let (qs1, e1, s11, s21) = au_exp e11 e21 in
+    let (qs2, e2, s12, s22) = au_exp e12 e22 in
+    let s1 = Subst.union (Subst.union sp1 s11) s12 in
+    let s2 = Subst.union (Subst.union sp2 s21) s22 in
+    (qsp @ qs1 @ qs2, SliceP (p, e1, e2) $$ no % path1.note, s1, s2)
+  | DotP (p1, atom1), DotP (p2, atom2) when eq_atom atom1 atom2 ->
+    let (qs, p, s1, s2) = au_path p1 p2 in
+    (qs, DotP (p, atom1) $$ no % path1.note, s1, s2)
+  | _, _ -> assert false
 
-let sub_lhs_arg (new_exp : exp) (argl : arg list) : arg list =
-  match argl with
-  | [{ it = ExpA e; _ } as arg] -> [{ arg with it = ExpA new_exp }]
-  | _ ->
-    failwith (Printf.sprintf
-      "lhs_of_clause: expected a single ExpA argument, got %d args"
-      (List.length argl))
 
-let general_sub (new_exp : exp) (new_qs : quant list) (subst : Subst.t) (fc : func_clause) : func_clause =
-  let (_osubid, cl) = fc in
-  let new_prems = subst_to_prems new_qs subst in
-  let DefD (qsl, argl, exp, pl) = cl.it in
-  (_osubid,
-  { cl with it = DefD (new_qs @ qsl, sub_lhs_arg new_exp argl, exp, new_prems @ pl)})
+(* Returns additional quantifiers.
+   ENSURES: |returned list of substs| = |input exps|
+*)
+let au_exps exps : quant list * exp * Subst.t list =
+  match exps with
+  | []  -> error no ("No expression to anti-unify.")
+  | e::es -> List.fold_left (fun (_, e1, substs) e2 ->
+    let qs', au, s1, s2 = au_exp e1 e2 in
+    qs', au, List.map (Subst.compose s1) substs @ [s2]
+  ) ([], e, [Subst.empty]) es
 
-let rec sub_func_clauses (new_exp : exp) (new_qs : quant list) (substs : Subst.t list) (fcs : func_clause list) : func_clause list =
-  match substs, fcs with
-  | [sub1], [fc1] -> [general_sub new_exp new_qs sub1 fc1]
-  | sub1::subs, fc1::fcs' -> [general_sub new_exp new_qs sub1 fc1] @ sub_func_clauses new_exp new_qs subs fcs'
-  | _, _ -> failwith (Printf.sprintf
-      "add_prems: failure, list diff lengths, substs length: %d, dls length: %d"
-      (List.length substs) (List.length fcs))
+let args_of_clause at (cl: clause) : exp list =
+  let DefD (_, args, _, _) = cl.it in
+  List.map (fun arg -> match arg.it with
+  | ExpA e -> e
+  | _ -> error arg.at ("Not an expression argument: " ^ string_of_arg arg)
+  ) args
+
+let sub_func_clause (aus: exp list) (new_qs : quant list) (subst: Subst.t) func_clause : func_clause =
+  let (oid, ({ it = DefD (qs, args, exp, prems); _ } as cl)) = func_clause in
+  let qs' = qs @ new_qs in  (* FIXME(zilinc): I suppose there will be problems with typechecking regarding dep-types and so on. *)
+  let args' = List.map2 (fun arg au ->
+    match arg.it with
+    | ExpA a -> ExpA au $> arg  (* FIXME(zilinc): Same here; we need to re-infer the type I think. *)
+    | _ -> error arg.at ("Non-expression argument in anti-unification.")
+  ) args aus in
+  let prems' = (subst.varid |> Subst.Map.to_list |> List.map (fun (x, e) -> eqPr (varE ~note:e.note x) e)) @ prems in
+  (oid, DefD (qs', args', exp, prems') $> cl)
 
 let au_func_def (fdef: func_def) : func_def =
   let (id, osubid, params, typ, fcs, opartial) = fdef.it in
-  let lhses = List.map lhs_of_clause fcs in
-  let au_qs, au_exp, au_subs = anti_unify lhses in
-  let fcs' = sub_func_clauses au_exp au_qs au_subs fcs in
+  let argss = List.map (snd >.> args_of_clause at) fcs |> Lib.List.transpose in
+  (* [argss] is in column-row order. *)
+  let qss, aus, substss = List.map au_exps argss |> Lib.List.unzip3 in
+  (* [qss] is per-argument (i.e. column). But it should be the same for all clauses.
+     [substss] is in column-row order.
+     [aus] is per-argument (i.e. column).
+   *)
+  let qs' = List.concat qss in
+  (* Join the substitutions for each argument in the same clause;
+     [substs] is per-clause (i.e. row).
+   *)
+  let substs = Lib.List.transpose substss |> List.map (List.fold_left Subst.union Subst.empty) in
+  let fcs' = List.map2 (sub_func_clause aus qs') substs fcs in
   (id, osubid, params, typ, fcs', opartial) $> fdef
 
 let au_def (def: dl_def) : dl_def =

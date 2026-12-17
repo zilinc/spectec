@@ -79,6 +79,13 @@ struct
     in
     aux [] xs
 
+  let transpose = function
+  | [] -> []
+  | (row::_) as rows ->
+    (* The height is the same as the width of the first row. *)
+    let init_cols = List.map (Fun.const []) row in
+    List.fold_right (List.map2 List.cons) rows init_cols
+
   let rec combinations xss =
     let (let*) ma f = List.concat_map f ma in
     let return x = [x] in
@@ -116,6 +123,8 @@ struct
     | [] -> ([], [], [], [])
     | (x, y, z, w)::xyzws -> let (xs, ys, zs, ws) = unzip4 xyzws in (x::xs, y::ys, z::zs, w::ws)
 
+  let zip3 xs ys zs = List.map2 (fun (x, y) z -> (x, y, z)) (List.combine xs ys) zs
+
   let[@tail_mod_cons] rec mapi2' i f l1 l2 =
     match (l1, l2) with
     | ([], []) -> []
@@ -128,6 +137,8 @@ struct
         r1::r2::mapi2' (i+2) f l1 l2
     | (_, _) -> invalid_arg "Lib.List.mapi2"
   let mapi2 f l1 l2 = mapi2' 0 f l1 l2
+
+  let map3 f xs ys zs = List.map (fun (x, y, z) -> f x y z) (zip3 xs ys zs)
 end
 
 module Char =
