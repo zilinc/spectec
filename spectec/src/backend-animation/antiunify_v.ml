@@ -24,7 +24,7 @@ let reset_oracle () = fresh_oracle := 0
 let fresh_id ?(at=no) (oname: string option) : id =
   let i = !fresh_oracle in
   fresh_oracle := !fresh_oracle + 1;
-  let name n onm = "__v" ^ string_of_int n ^
+  let name n onm = "__au" ^ string_of_int n ^
                    match onm with
                    | None -> ""
                    | Some nm -> "_" ^ nm

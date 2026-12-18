@@ -561,14 +561,19 @@ let contains_if_calls e : bool =
   Il.Walk.collect_exp if_collector e
 
 let lift_otherwises prems : prem list =
-  match prems with
-  | [] -> []
-  | [p] -> [p]
-  | p::ps when not (contains_otherwise prems) -> prems
-  | _ -> (ElsePr $ no) :: List.filter (fun prem -> match prem.it with
-                                      | ElsePr -> false | _ -> true) prems
+  let rec go = function
+  | [] -> [], []
+  | ({ it = ElsePr; _ } as p) :: ps ->
+    let else_prs, prs' = go ps in
+    p :: else_prs, prs'
+  | p :: ps ->
+    let else_prs, prs' = go ps in
+    else_prs, p :: prs'
+  in
+  let else_prs, prs = go prems in
+  else_prs @ prs
 
-let fmap_prems_clauses f clauses =
+let fmap_prems_clauses f clauses : func_clause list =
   List.map (fun (x, ({ it = DefD (qs, as_, e, prs); at; _ } as cl)) ->
     (x, DefD (qs, as_, e, f prs) $> cl)
   ) clauses
@@ -713,56 +718,6 @@ let rec select_merge_func_clauses env fid clauses : (func_clause list * dl_def l
   let* clauses'', defs' = select_merge_func_clauses env fid (bef @ [ (None, DefD (q_rhs::qs, args1, e_rhs, k_prems e_rhs) $ at) ] @ aft) in
   let* () = drop () in
   return (clauses'', defs@defs')
-
-
-(* ************************************************************************** *)
-(*                        Inject Wasm-Specific Info                           *)
-(* ************************************************************************** *)
-
-
-let inject_fdef fdef : (func_def * dl_def list) M.m =
-  let (id, osubid, ps, t, clauses, opartial) = fdef.it in
-  let fid = string_of_funcname id osubid in
-  let* () = new_with (fdef.at, "in definition `" ^ fid ^ "`") in
-  (* If not a Step* rule, we don't do anything. *)
-  if List.mem id.it Common.step_relids |> not then return (fdef, []) else
-  (* If a Step* rule, we filter out the clauses that are marked `no_prose`. *)
-  let clauses' = List.filter (fun cl ->
-    let orule_id, _ = cl in
-    if Option.is_some orule_id &&
-       List.exists (fun (id', subid') -> Il.Eq.eq_id id id' && Il.Eq.eq_id (Option.get orule_id) subid') !no_prose
-    then (
-      info ~cat:"no_prose" (lazy ("Suppressed by hint: " ^ id.it ^ "/" ^ (Option.get orule_id).it));
-      (* NOTE: We assume the annotation of no_prose must be done in a way that, removing these rules
-         and reordering them don't change the semantics of the original set of rules. This is particularly
-         important if there're otherwise premises.
-       *)
-      false
-    )
-    else true
-  ) clauses in
-  let* clauses'' = mapiM (explicate_clause !il_env id osubid) clauses' in
-  let* clauses''', if_defs = match fmap_prems_clauses lift_otherwises clauses'' with
-  | [] -> return ([], [])
-  | _ -> select_merge_func_clauses !il_env fid clauses''
-  in
-  return ((id, osubid, ps, t, clauses''', opartial) $ fdef.at, if_defs)
-
-let rec inject_def def : dl_def list M.m = match def with
-  | TypeDef _ -> return [def]
-  | FuncDef fdef -> let* fdef', if_defs = inject_fdef fdef in return (if_defs @ [FuncDef fdef'])
-  | RecDef defs -> let* defs' = List.concat <$> mapM inject_def defs in return [RecDef defs']
-
-let inject_dl (env: Il.Env.t) dl hints : dl_def list =
-  il_env := env;
-  no_prose := hints;
-  let (r, ctx) = List.concat <$> mapM inject_def dl |> run_logger in
-  match r with
-  | Ok dl'  -> dl'
-  | Error e ->
-    print_endline ("[E] Failed to inject Wasm information:");
-    print_endline (string_of_ctx_error ctx e);
-    dl
 
 
 (* ************************************************************************** *)
@@ -978,10 +933,10 @@ let rec select_merge_func_clauses' env fid clauses : (func_clause list * dl_def 
   let q_rhs = ExpP (v_rhs, e1.note) $ no in
   let e_rhs = rhs_func (over_region [e1.at; e2.at]) e1.note v_rhs in
   (* Recursive call. Put the merge result back into the original position. *)
-  let arg3 : func_clause = None, (DefD (q_rhs::qs, args1, e_rhs, k_prems e_rhs) $ at) in 
+  let arg3 : func_clause = None, (DefD (q_rhs::qs, args1, e_rhs, k_prems e_rhs) $ at) in
   let arg2 : (func_clause * layer list) list = [ (arg3, []) ] in
-  let arg1 = (bef @ arg2 @ aft) in 
-  let arg1' = List.map (fun (fc, ly) -> fc) arg1 in 
+  let arg1 = (bef @ arg2 @ aft) in
+  let arg1' = List.map (fun (fc, ly) -> fc) arg1 in
   let* clauses'', defs' = select_merge_func_clauses' env fid arg1' in
   let* () = drop () in
   return (clauses'', defs@defs')
@@ -1097,7 +1052,7 @@ let simple_merge env fid (clauses : func_clause list) : (func_clause list * dl_d
     return ([ cl ], [])
 
 (* ************************************************************************** *)
-(*  Tree merge on premises.     
+(*  Tree merge on premises.
     STEPS:
       1. Given func_clause list, match common prefixes among all func_clauses and remove them. This becomes IfE of that level.
       2. Among remaining func_clauses, group adjacent func_clauses by common prefixes. This splits it into N groups, where N is number of distinct consectutive premises.
@@ -1112,10 +1067,10 @@ let simple_merge env fid (clauses : func_clause list) : (func_clause list * dl_d
 *)
 (* ************************************************************************** *)
 
-(* TODO: 
+(* TODO:
   1. It is in principle mostly working, remains to be plugged into rest of pipeline.
   2. Quanitfer conflict, fundamental problem about how func_def cannot hold local contexts if folding into single func_clause. Currently incorrectly chooses second context.
-    2.1 Note in current run ~3 conflicts recorded, in push value in non-packed vs packed. 
+    2.1 Note in current run ~3 conflicts recorded, in push value in non-packed vs packed.
     2.2 On further thought this is *NOT* a problem of prose gen never uses type of RHS, it appears to use types for LHS as asserts.
 *)
 type tree =
@@ -1175,9 +1130,9 @@ let conj (at : region) (es : exp list) : exp option =
   | c :: cs -> Some (List.fold_left (fun a b ->
       BinE (`AndOp, `BoolT, a, b) $$ at % boolT ~at ()) c cs)
 
-(* 
+(*
   Converts prem to exp
-  One premise as a bool exp. A let on an already-bound var becomes an equality 
+  One premise as a bool exp. A let on an already-bound var becomes an equality
 *)
 let prem_cond env fid at qs (p : prem) : (exp option * dl_def list) M.m =
   match p.it with
@@ -1210,7 +1165,7 @@ let rec chain (at : region) (branches : (exp list * exp) list) : exp M.m =
 
 let rec to_exp env fid qs ve (t : tree) : (exp * dl_def list) M.m =
   match t with
-  | Rhs (_, e) -> 
+  | Rhs (_, e) ->
     let eq = CmpE (`EqOp, `BoolT, ve, e) $$ e.at % boolT ~at:e.at () in
     return (eq, [])
   | Seq _ -> throw "to_exp: Seq outside an Alt branch"
@@ -1310,10 +1265,10 @@ let pp_func_clause show_quants fid ((_, cl) : func_clause) : string =
 
 
 (* ************************************************************************** *)
-(*  Prose gen main driver                                                     *)
+(*                    Prose generation main driver                            *)
 (* ************************************************************************** *)
 
-let prose_gen_fdef (fdef: func_def) : (func_def * dl_def list) M.m =
+let prose_gen_func_def (fdef: func_def) : (func_def * dl_def list) M.m =
   let (id, osubid, ps, t, clauses, opartial) = fdef.it in
   let fid = string_of_funcname id osubid in
   let* () = new_with (fdef.at, "in definition `" ^ fid ^ "`") in
@@ -1337,15 +1292,17 @@ let prose_gen_fdef (fdef: func_def) : (func_def * dl_def list) M.m =
   let* clauses'' = mapiM (explicate_clause !il_env id osubid) clauses' in
   let* clauses''', if_defs = match fmap_prems_clauses lift_otherwises clauses'' with
   | [] -> return ([], [])
-  | _ -> (carefully_animate_func_clauses !il_env (fid $ id.at) ps >=> tree_merge_func_clauses !il_env fid) clauses''
+  | _ -> clauses'' & (
+           carefully_animate_func_clauses !il_env (fid $ id.at) ps >=>
+           tree_merge_func_clauses !il_env fid
+         )
   in
   return ((id, osubid, ps, t, clauses''', opartial) $ fdef.at, if_defs)
 
 let rec prose_gen_def def : dl_def list M.m = match def with
   | TypeDef _ -> return [def]
-  | FuncDef fdef ->
-    let* fdef', if_defs = prose_gen_fdef fdef in
-    return (if_defs @ [FuncDef fdef'])
+  | FuncDef fdef -> let* fdef', if_defs = prose_gen_func_def fdef in
+                    return (if_defs @ [FuncDef fdef'])
   | RecDef defs -> let* defs' = List.concat <$> mapM prose_gen_def defs in return [RecDef defs']
 
 let prose_gen_dl (env: Il.Env.t) dl hints no_anf : dl_def list =

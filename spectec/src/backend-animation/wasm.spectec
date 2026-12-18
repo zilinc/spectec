@@ -17,8 +17,8 @@ def $runnextinstr(instr, val*) : instr*
 def $runnextinstr(instr, val*) = val* instr
 
 def $updatez(state, def $updater(state) : state) : state
-def $updatez(z, $f) = $f(z)  ;; TODO(zilinc): check if it clashes with the global $f
-;; def $updatez(z, $updater) = $updater(z)
+;; def $updatez(z, $f) = $f(z)  ;; TODO(zilinc): In EL, it clashes with the global $f
+def $updatez(z, $updater) = $updater(z)
 
 def $rhs(syntax X, X) : X
 def $rhs(syntax X, X) = X

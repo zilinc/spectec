@@ -181,6 +181,7 @@ struct
   let (<***>) f g (a, b) = (f a, g b)
   let (<.>) g f = fun x -> g (f x)
   let (>.>) f g = fun x -> f x |> g
+  let (&) a f = f a
 end
 
 module Option =
